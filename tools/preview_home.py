@@ -27,9 +27,16 @@ RING_R_OUT, RING_R_IN = 230, 224
 BRAND_Y = 100
 TILE_Y = 214
 TILE_R = 76
+TILE_GAP = 168
 NAME_Y = 296
 DESC_Y = 336
 HINT_Y = 396
+
+# home_face.cpp 的 APPS[]：图标类型、名字、说明、图标 scale
+APPS = [
+    ("note", "媒体", "音乐播放控制", 17),
+    ("blob", "Bloub", "会眨眼的小墨点", 30),
+]
 
 COVERAGE_TAB = [0, 5, 11, 16]
 
@@ -178,6 +185,37 @@ def draw_note_icon(s, cx, cy, scale, color):
                   cx + scale, cy - scale * 2 + scale // 2, color)
 
 
+def fill_capsule(s, cx, cy, half_len, r, color):
+    """竖立胶囊：两端半圆 + 中间直边，和 ui_draw.h 的 fillCapsuleAA 同一套距离判定。"""
+    rr = r + 0.5
+    rr2 = rr * rr
+    for y in range(cy - half_len - r - 1, cy + half_len + r + 2):
+        dy = abs(y + 0.5 - cy) - half_len
+        ey = dy if dy > 0 else 0.0
+        for x in range(cx - r - 1, cx + r + 2):
+            dx = x + 0.5 - cx
+            d2 = dx * dx + ey * ey
+            if d2 > rr2:
+                continue
+            s.blend(x, y, color, coverage(r - math.sqrt(d2)))
+
+
+def draw_blob_icon(s, cx, cy, r, color):
+    """小墨点：浅色团块 + 两只竖瞳（用底色挖出来）。眼睛比例照 Bloub 页面的实测值缩放。"""
+    fill_circle(s, cx, cy, r, color)
+    eye_r = int(r * 0.093 + 0.5)       # 半宽
+    eye_stem = int(r * 0.113 + 0.5)    # 直段半长
+    eye_dx = int(r * 0.267 + 0.5)      # 中心距的一半
+    eye_dy = -(r // 15)                # 略微偏上
+    for sx in (-1, 1):
+        fill_capsule(s, cx + sx * eye_dx, cy + eye_dy, eye_stem, eye_r, COL_TILE)
+
+
+def tile_x(index):
+    first = CX - (len(APPS) - 1) * TILE_GAP // 2
+    return first + index * TILE_GAP
+
+
 def save_png(path, fb):
     rows = bytearray()
     for y in range(SCREEN_H):
@@ -220,15 +258,19 @@ def main():
     body.draw_centered(s, BRAND_Y, COL_DIMMER, "Orbis")
 
     # 图标 + 名称 + 说明（对应 home_face.cpp 的 APPS[]）
-    scale = 17
-    fill_circle(s, CX, TILE_Y, TILE_R, COL_TILE)
-    stroke_circle(s, CX, TILE_Y, TILE_R, 1.0, COL_RING)
-    draw_note_icon(s, CX + scale // 2, TILE_Y, scale, COL_ACCENT)
+    for i, (icon, name, desc, scale) in enumerate(APPS):
+        x = tile_x(i)
+        fill_circle(s, x, TILE_Y, TILE_R, COL_TILE)
+        stroke_circle(s, x, TILE_Y, TILE_R, 1.0, COL_RING)
+        if icon == "blob":
+            draw_blob_icon(s, x, TILE_Y, scale, COL_TEXT)
+        else:
+            # 音符墨迹重心偏左，右移半个 scale 做视觉居中
+            draw_note_icon(s, x + scale // 2, TILE_Y, scale, COL_ACCENT)
 
-    name = "媒体"
-    title.draw(s, CX - title.width(name) // 2, NAME_Y, COL_TEXT, name)
-    desc = "音乐播放控制"
-    body.draw(s, CX - body.width(desc) // 2, DESC_Y, COL_DIM, desc)
+        # 文字按各自图标居中（一排多个功能时也对得上）
+        title.draw(s, x - title.width(name) // 2, NAME_Y, COL_TEXT, name)
+        body.draw(s, x - body.width(desc) // 2, DESC_Y, COL_DIM, desc)
 
     # 底部提示
     body.draw_centered(s, HINT_Y, COL_DIMMER, "轻触图标进入")

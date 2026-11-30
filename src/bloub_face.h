@@ -11,7 +11,7 @@
 //
 // 形象来自 https://github.com/jeremy-prt/bloub （MIT）：一个填充的团块 + 两只
 // 眼睛，没有别的。这里把它做成圆屏上的一张脸：待机时眨眼、视线漂移；
-// 戳一下屏幕，它做一个反应，做完回到待机。
+// 戳一下屏幕，它做一个反应，做完回到待机；待机够久了，它自己随机换一个。
 //
 // 和原版一样，一切姿势都是「时间 t 的纯函数」：没有跨帧累积的状态，所以
 // 息屏唤醒、切页回来、戳到手抖，都不会留下奇怪的中途姿态。
@@ -78,6 +78,14 @@ private:
   void composePose(BloubPose &out, float t) const;
   void applyLiveliness(BloubPose &p, float t) const;
 
+  // 开始一次反应（戳屏和自动切换共用这条路径）
+  void startReaction(uint8_t idx, float t);
+  // 重新排一次「待机多久后自己换一个」的计时
+  void armIdle(float t, bool first = false);
+  // 从当前能播的反应里随机挑一个，不和上一次重复
+  uint8_t pickRandomReaction();
+  uint32_t nextRand();
+
   void renderFrame(bool full);
   void buildSilhouette(const BloubPose &p);
   void fillSilhouette(uint16_t color);
@@ -115,6 +123,11 @@ private:
   float _blinkHideT0 = -100.0f;  // 形变被一个眨眼盖住的起始时刻
   uint8_t _reaction = 0xFF;      // 当前反应下标（0xFF = 待机）
   bool _reacting = false;
+
+  float _idleT0 = 0;             // 这次待机从何时开始
+  float _idleWait = 0;           // 这次待机要等多久才自己换一个（秒）
+  uint8_t _lastReaction = 0xFF;  // 上一次演的是什么（随机时避开它，免得连着重复）
+  uint32_t _rng = 0x2545F491u;   // mulberry32 的种子（begin 时用硬件随机数覆盖）
 
   Rect _dirty = {0, 0, -1, -1};      // 本帧画到的区域
   Rect _lastDirty = {0, 0, -1, -1};  // 上一帧的区域（非整屏重绘时要先擦掉）

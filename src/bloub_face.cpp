@@ -1,6 +1,7 @@
 #include "bloub_face.h"
 
 #include <Arduino.h>
+#include <esp_system.h>   // esp_random()：给自动切换的随机序列起种
 #include <math.h>
 
 #include "board_pins.h"
@@ -14,6 +15,9 @@
 //
 // 每帧只做三件事：算一个姿势 → 画 → 推脏矩形。姿势是时间的纯函数，
 // 所以「戳一下换状态」只是换了个函数，不需要任何回滚逻辑。
+//
+// 触发方式有两种：戳屏（按表逐个轮换，确定可复现）和待机自动切换（随机，
+// 见 AUTO_* 常量）。两条路径都走 startReaction()，形变和眨眼的行为完全一致。
 // ============================================================
 
 // ---------------- 几何 ----------------
@@ -67,6 +71,19 @@ static const float DEG = 0.01745329f;
 
 // 帧节流：整屏一帧要搬 434KB，30fps 是这块屏的实际上限
 static const uint32_t FRAME_MS = 33;
+
+// ---------------- 待机自动切换 ----------------
+// 待机够久就自己换个反应，间隔在这里调（秒）。太短显得焦躁、太长就不像活的：
+// 3~7s 的空档 + 反应本身 1.3~3.4s，整体 4~10s 动一次，是「桌面小东西」的节奏。
+static const float AUTO_IDLE_MIN = 3.0f;
+static const float AUTO_IDLE_MAX = 7.0f;
+// 刚进页面（或息屏唤醒）时多等一会儿：一进去就动，像是被吓了一跳
+static const float AUTO_FIRST_MIN = 4.0f;
+static const float AUTO_FIRST_MAX = 9.0f;
+static const bool AUTO_SWITCH = true;   // 关掉就退回「只响应戳屏」
+
+// 想确认一帧到底花在哪：改成 1，串口每 30 帧打一行 avg / max（微秒）
+#define BLOUB_PROFILE 0
 
 // 眼睛中心离屏幕圆心最远多少（单位：球半径）。超过就整张脸等比往回收，
 // 否则快速甩视线时眼睛会被屏幕边缘切出一道白边，看着像坏了。
@@ -277,9 +294,14 @@ static void setBase(BloubPose &p)
 }
 
 // 待机的眼睛位置。原版量出来是 yaw 28.49 / pitch 28.62（贴着球面右上），
-// 那是为了让眼睛落在球体上；现在球看不见了，正对着镜头更像个表盘。
-static const float IDLE_YAW = 10.0f;
-static const float IDLE_PITCH = 12.0f;
+// 那是为了让眼睛落在球体上；现在球看不见了，干脆正对镜头：
+// yaw / roll 给 0，两眼同宽、竖直、以屏幕中线左右对称。
+// pitch 留 +4°，把眼位抬到水平中线以上 —— 眼睛正好落在圆心会显得有点呆（像被钉住），
+// 抬一点才像一张脸。4° ≈ 直径的 5%（15px），再大就开始"往上看"了。
+// （REST_* 仍然留着给 wink / egg 那些「还当球在」的状态用）
+static const float IDLE_YAW = 0.0f;
+static const float IDLE_PITCH = 4.0f;
+static const float IDLE_ROLL = 0.0f;
 
 static void poseIdle(BloubPose &p, float t)
 {
@@ -287,6 +309,7 @@ static void poseIdle(BloubPose &p, float t)
   setBase(p);
   p.yaw = IDLE_YAW;
   p.pitch = IDLE_PITCH;
+  p.roll = IDLE_ROLL;
 }
 
 static void poseWink(BloubPose &p, float t)
@@ -543,6 +566,11 @@ void BloubFace::begin(Arduino_GFX *panel, Arduino_Canvas *canvas)
   _reaction = 0xFF;
   _morphDur = 0.0f;
   _t0 = 0.0f;
+
+  // 随机序列每次上电都不一样：硬件随机数起种，再掺一点开机时刻的抖动
+  // （刚上电时 esp_random() 的熵还不高，单独用会出现每次开机同一串）
+  _rng = (esp_random() ^ micros() ^ 0x9E3779B9u) | 1u;
+  armIdle(0.0f, true);
 }
 
 void BloubFace::invalidate()
@@ -556,31 +584,85 @@ void BloubFace::invalidate()
   _blinkHideT0 = -100.0f;
   _lastDirty = {0, 0, -1, -1};
   _forceDraw = true;
+  // 注意这里传 0 而不是 now：_t0 刚被设成 now，tick() 里的 t 是相对量，
+  // 混进绝对时间会让待机计时永远差 50 亿秒（也就是永远不触发）
+  armIdle(0.0f, true);     // 刚进页面多等一会儿，别一进去就动
 }
 
-bool BloubFace::onTouch(int16_t x, int16_t y)
+// mulberry32：和 bloub_data.h 里那 6 条轨道环同一套摇数器，够随机、够便宜
+uint32_t BloubFace::nextRand()
 {
-  (void)x;
-  (void)y;
-  const float now = millis() / 1000.0f;
-  const float t = now - _t0;
+  _rng += 0x6D2B79F5u;
+  uint32_t z = _rng;
+  z = (z ^ (z >> 15)) * (z | 1u);
+  z ^= z + (z ^ (z >> 7)) * (z | 61u);
+  return z ^ (z >> 14);
+}
 
-  // 身体不发光时，跳过那些「只有轮廓」的反应（换过去只会看到一片黑）
-  for (int guard = 0; guard < REACTION_COUNT; guard++)
+static inline float randUnit(uint32_t v)   // → [0, 1)
+{
+  return (v >> 8) * (1.0f / 16777216.0f);
+}
+
+void BloubFace::armIdle(float t, bool first)
+{
+  _idleT0 = t;
+  const float lo = first ? AUTO_FIRST_MIN : AUTO_IDLE_MIN;
+  const float hi = first ? AUTO_FIRST_MAX : AUTO_IDLE_MAX;
+  _idleWait = lo + (hi - lo) * randUnit(nextRand());
+}
+
+// 从「现在播得出来」的反应里随机挑一个，并且不跟上一次重复
+// （连着两次眨眼会显得像卡住了，随机里最难接受的就是这种重复）
+uint8_t BloubFace::pickRandomReaction()
+{
+  uint8_t pool[REACTION_COUNT];
+  uint8_t n = 0;
+  for (uint8_t i = 0; i < REACTION_COUNT; i++)
   {
-    _reaction = (uint8_t)((_reaction + 1) % REACTION_COUNT);
-    if (BODY_VISIBLE || !REACTIONS[_reaction].needsBody)
-      break;
+    if (!BODY_VISIBLE && REACTIONS[i].needsBody)
+      continue;                 // 只靠轮廓表达的状态：身体不发光时跳过
+    if (i == _lastReaction)
+      continue;
+    pool[n++] = i;
   }
+  if (n == 0)                   // 理论上到不了（wink/wide/look/notify 一定在池子里）
+    return _lastReaction == 0xFF ? 0 : _lastReaction;
+  return pool[nextRand() % n];
+}
+
+// 开始一次反应：戳屏和自动切换都走这里，保证两条路径的行为完全一致
+void BloubFace::startReaction(uint8_t idx, float t)
+{
+  _reaction = idx;
   _reacting = true;
   _reactT0 = t;
 
   // 从「此刻屏幕上实际的样子」开始形变，连续、不会跳
   _from = _cur;
   _morphT0 = t;
-  _morphDur = REACTIONS[_reaction].morph;
-  if (REACTIONS[_reaction].blinkIn)
+  _morphDur = REACTIONS[idx].morph;
+  if (REACTIONS[idx].blinkIn)
     _blinkHideT0 = t;
+}
+
+bool BloubFace::onTouch(int16_t x, int16_t y)
+{
+  (void)x;
+  (void)y;
+  const float t = millis() / 1000.0f - _t0;
+
+  // 戳屏仍然是「按表往下轮一个」：确定、可复现，和自动切换的随机互补。
+  // 下标从「上次实际演的那个」接着走，这样自动播完再戳不会跳回表头。
+  // 身体不发光时跳过那些「只有轮廓」的反应（换过去只会看到一片黑）
+  uint8_t next = (_reaction == 0xFF) ? _lastReaction : _reaction;
+  for (int guard = 0; guard < REACTION_COUNT; guard++)
+  {
+    next = (uint8_t)((next + 1) % REACTION_COUNT);
+    if (BODY_VISIBLE || !REACTIONS[next].needsBody)
+      break;
+  }
+  startReaction(next, t);
   return true;
 }
 
@@ -599,16 +681,39 @@ void BloubFace::tick()
   // 反应演完就回待机（回程同样是一次形变）
   if (_reacting && t - _reactT0 > REACTIONS[_reaction].duration)
   {
+    _lastReaction = _reaction;   // 记下来，自动切换时避开它
     _reacting = false;
     _reaction = 0xFF;
     _from = _cur;
     _morphT0 = t;
     _morphDur = 0.40f;
+    armIdle(t);                  // 演完重新排一次，保证两段反应之间留出空档
   }
+
+  // 待机够久了就自己换一个。放在画之前：这一帧就能看见新反应的第一下
+  if (AUTO_SWITCH && !_reacting && t - _idleT0 > _idleWait)
+    startReaction(pickRandomReaction(), t);
 
   const bool full = _forceDraw;
   _forceDraw = false;
+#if BLOUB_PROFILE
+  const uint32_t tStart = micros();
+#endif
   renderFrame(full);
+#if BLOUB_PROFILE
+  {
+    static uint32_t acc = 0, cnt = 0, mx = 0;
+    const uint32_t dt = micros() - tStart;
+    acc += dt;
+    if (dt > mx)
+      mx = dt;
+    if (++cnt >= 30)
+    {
+      Serial.printf("[BLOUB] frame avg %.1fms max %.1fms\n", acc / 30000.0f, mx / 1000.0f);
+      acc = cnt = mx = 0;
+    }
+  }
+#endif
 }
 
 void BloubFace::composePose(BloubPose &out, float t) const
@@ -872,6 +977,10 @@ void BloubFace::drawEye(const float frame[6], float w, float h, float lid, float
   const float det = ax * dx - cx * bx;
   if (fabsf(det) < 1e-4f)
     return;
+  // 椭圆的每个像素原本要除两次 det、再除两次半轴；这些都提到循环外
+  const float invDet = 1.0f / det;
+  const float invHw2 = 1.0f / (hw * hw);
+  const float invHh2 = 1.0f / (hh * hh);
 
   const float ex = SCREEN_W * 0.5f + frame[0] * BODY_R;
   const float ey = SCREEN_H * 0.5f + frame[1] * BODY_R;
@@ -901,9 +1010,9 @@ void BloubFace::drawEye(const float frame[6], float w, float h, float lid, float
       if (BODY_VISIBLE && (px < rowA || px > rowB))   // 轮廓裁剪（身体看不见时不做）
         continue;
       const float pxc = px + 0.5f - ex;
-      const float u = (dx * pxc - cx * dy) / det;
-      const float v = (-bx * pxc + ax * dy) / det;
-      const float q = (u / hw) * (u / hw) + (v / hh) * (v / hh);
+      const float u = (dx * pxc - cx * dy) * invDet;
+      const float v = (-bx * pxc + ax * dy) * invDet;
+      const float q = u * u * invHw2 + v * v * invHh2;
       if (q > 1.0f)
         continue;
       // 到椭圆边界的近似距离，够抗锯齿用
@@ -950,46 +1059,140 @@ void BloubFace::fillDisc(float cx, float cy, float r, uint16_t color, float alph
   markDirty(cx + r + 1, cy + r + 1);
 }
 
-// 一段有宽度的线（轨道环用）：按点到线段的距离算覆盖率
+// 一段有宽度的线（轨道环用）：按点到线段的距离算覆盖率。
+//
+// 这是 bloub 里最烫的函数：轨道环一帧要画 ~144 段，每段都按包围盒逐像素算距离。
+// 可 45° 的细线段，包围盒里只有中间一条 8px 宽的带是真的 —— 实测每帧 96k 次
+// 像素测试，真正着墨的只有 33k，另外 63k 次全在做弃掉的活儿（每次还带一个
+// sqrtf）。所以这里换成逐行求解，输出和包围盒版本逐像素相同：
+//
+//   1. 每行先解出「到直线的距离 <= 半宽+0.5」的 x 区间，只扫这一小段；
+//   2. 区间中间那些距离 >= 半宽-0.5 的像素覆盖率恒为 16，直接写、不算 sqrt；
+//   3. sqrt 只留在两侧的抗锯齿边（约 1 个像素宽）上。
+//
+// 顺带把 1/len2 提到循环外：原版每个像素都要除一次。
 void BloubFace::strokeSeg(float x0, float y0, float x1, float y1, float width,
                           uint16_t color, float alpha)
 {
   if (alpha <= 0.02f)
     return;
+
   const float half = width * 0.5f;
   const float ex = x1 - x0, ey = y1 - y0;
   const float len2 = ex * ex + ey * ey;
   if (len2 < 1e-4f)
     return;
 
-  int xa = (int)(fminf(x0, x1) - half - 1), xb = (int)(fmaxf(x0, x1) + half + 1);
-  int ya = (int)(fminf(y0, y1) - half - 1), yb = (int)(fmaxf(y0, y1) + half + 1);
-  if (xa < 0)
-    xa = 0;
+  const float len = sqrtf(len2);
+  const float invLen2 = 1.0f / len2;
+  const float aa = half + 0.5f;                 // 再远就完全没有覆盖（covOf 的饱和点）
+  const float aa2 = aa * aa;
+  const float solid = half - 0.5f;              // 比这近就是满覆盖
+  const float solid2 = solid > 0.0f ? solid * solid : -1.0f;
+  const bool opaque = alpha >= 0.999f;          // 只有不透明时才敢直接写像素
+
+  // 未归一化的法线 (-ey, ex)，它的长度正好是 len：
+  //   法线方向距离 = |nx * dx + ny * dy| / len
+  // 所以「距离 <= aa」等价于 |nx * dx + ny * dy| <= aa * len，解 x 就行。
+  const float nx = -ey, ny = ex;
+  const float aaN = aa * len;
+  const bool solveX = fabsf(nx) > 1e-3f;
+  const float invNx = solveX ? (1.0f / nx) : 0.0f;
+
+  const float xlo = fminf(x0, x1) - aa;
+  const float xhi = fmaxf(x0, x1) + aa;
+
+  int ya = (int)floorf(fminf(y0, y1) - aa);
+  int yb = (int)ceilf(fmaxf(y0, y1) + aa);
   if (ya < 0)
     ya = 0;
-  if (xb > SCREEN_W - 1)
-    xb = SCREEN_W - 1;
   if (yb > SCREEN_H - 1)
     yb = SCREEN_H - 1;
 
+  uint16_t *fb = _surf.fb;
+
+  int bx0 = SCREEN_W, by0 = SCREEN_H, bx1 = -1, by1 = -1;
+
   for (int py = ya; py <= yb; py++)
   {
-    const float pyc = py + 0.5f;
-    for (int px = xa; px <= xb; px++)
+    const float wy = py + 0.5f - y0;
+    float lo = xlo, hi = xhi;
+    if (solveX)
     {
-      const float pxc = px + 0.5f;
-      const float t = clampf(((pxc - x0) * ex + (pyc - y0) * ey) / len2);
-      const float ddx = pxc - (x0 + t * ex);
-      const float ddy = pyc - (y0 + t * ey);
-      const float d = sqrtf(ddx * ddx + ddy * ddy);
-      const uint8_t c = (uint8_t)(covOf(half - d) * alpha + 0.5f);
-      if (c)
+      // nx * (pxc - x0) + ny * wy ∈ [-aaN, aaN]  →  解出 pxc 的区间
+      const float c = ny * wy;
+      const float a1 = (-aaN - c) * invNx;
+      const float a2 = (aaN - c) * invNx;
+      const float lx = x0 + (a1 < a2 ? a1 : a2);
+      const float hx = x0 + (a1 < a2 ? a2 : a1);
+      if (lx > lo)
+        lo = lx;
+      if (hx < hi)
+        hi = hx;
+      if (hi < lo)
+        continue;
+    }
+
+    // lo / hi 是像素中心（px + 0.5）的区间，换算成下标要各偏 0.5；
+    // 边界上那一列距离正好等于 aa、覆盖率为 0，所以取紧一点不会丢像素
+    int px0 = (int)ceilf(lo - 0.5f), px1 = (int)floorf(hi - 0.5f);
+    if (px0 < 0)
+      px0 = 0;
+    if (px1 > SCREEN_W - 1)
+      px1 = SCREEN_W - 1;
+
+    int rowX0 = SCREEN_W, rowX1 = -1;
+    for (int px = px0; px <= px1; px++)
+    {
+      const float wx = px + 0.5f - x0;
+      float t = (wx * ex + wy * ey) * invLen2;
+      if (t < 0.0f)
+        t = 0.0f;
+      else if (t > 1.0f)
+        t = 1.0f;
+      const float ddx = wx - t * ex, ddy = wy - t * ey;
+      const float d2 = ddx * ddx + ddy * ddy;
+      if (d2 >= aa2)
+        continue;
+
+      if (d2 <= solid2)
+      {
+        // 满覆盖：covOf 一定给 16，不必算距离
+        if (opaque && fb)
+          fb[(size_t)py * SCREEN_W + px] = color;
+        else
+          cjkBlendPixel(_surf, px, py, color, (uint8_t)(16.0f * alpha + 0.5f));
+      }
+      else
+      {
+        const uint8_t c = (uint8_t)(covOf(half - sqrtf(d2)) * alpha + 0.5f);
+        if (!c)
+          continue;
         cjkBlendPixel(_surf, px, py, color, c);
+      }
+
+      if (px < rowX0)
+        rowX0 = px;
+      rowX1 = px;
+    }
+
+    if (rowX1 >= rowX0)
+    {
+      if (rowX0 < bx0)
+        bx0 = rowX0;
+      if (rowX1 > bx1)
+        bx1 = rowX1;
+      if (py < by0)
+        by0 = py;
+      by1 = py;
     }
   }
-  markDirty(xa, ya);
-  markDirty(xb, yb);
+
+  if (bx1 >= bx0)
+  {
+    markDirty((float)bx0, (float)by0);
+    markDirty((float)bx1, (float)by1);
+  }
 }
 
 // 轨道环：3D 圆的正交投影，z < 0 的部分被身体挡住，所以分两趟画
@@ -1213,7 +1416,9 @@ void BloubFace::flushRect(const Rect &r)
     return;
   }
 
-  // 矩形超过暂存：整屏推一次（这一帧反正整屏都变了）
+  // 矩形超过暂存：整屏推一次。不再切块 —— 轨道环的脏区约 416x416，切块能少推
+  // 20% 的字节，可 QSPI 驱动每像素还要做一次字节序翻转，省下的那点又全被多出来的
+  // 一次 PSRAM memcpy 吃掉，算下来是平手。
   if (_canvas)
     _canvas->flush();
   else

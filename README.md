@@ -193,6 +193,7 @@ docs/                   # 预览图与巡检资料
 2. **几何 = 覆盖率抗锯齿**（`src/ui_draw.h`，全部用同一个 `cjkBlendPixel()` 混合；主页和媒体页共用）
    - `coverage(d)`：把「到边缘的距离」映射成 0–16 的 1/16 覆盖率，`d>=0.5` 直接覆盖、`d<=-0.5` 跳过。
    - `fillCircleAA` / `strokeCircleAA`：圆形按半径距离算覆盖率；细环用 `width=1.0`。
+   - `fillCapsuleAA`：竖立的胶囊（两端半圆 + 中间直边），主页 Bloub 图标的竖瞳用它。
    - `fillTriangleAA`：三条有向边的距离取最小值（`edgeDist`），对角线自然获得抗锯齿。
    - `fillRect` / `drawCentered` / `drawNoteIcon`：铺底色、居中一行字、音符图标（主页媒体图标与媒体页空状态同一份）。
    - `paintRingRect` + `ringSpanC`（在 `media_face.cpp`，进度环专用）：**按行先算环带 x 区间**
@@ -237,8 +238,8 @@ python tools/preview_home.py --out docs         # README 里的主页图
 python tools/preview_home.py --name home_draft  # 换一个输出文件名，方便对比两版布局
 ```
 
-它里面的常量和 `home_face.cpp` 同样是两份拷贝（`STATUS_Y` / `TILE_Y` / `TILE_R` /
-`NAME_Y` / `DESC_Y` / `HINT_Y` / 图标 scale），改主页布局时两边一起改。
+它里面的常量和 `home_face.cpp` 同样是两份拷贝（`BRAND_Y` / `TILE_Y` / `TILE_R` / `TILE_GAP` /
+`NAME_Y` / `DESC_Y` / `HINT_Y`，以及 `APPS[]` 的图标类型和 scale），改主页布局时两边一起改。
 
 ## AMS（Apple Media Service）要点
 

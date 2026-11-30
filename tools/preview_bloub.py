@@ -404,12 +404,13 @@ def dot_pulse(t, index):
     return clamp(k * 2)
 
 
-IDLE_YAW, IDLE_PITCH = 10.0, 12.0
+IDLE_YAW, IDLE_PITCH, IDLE_ROLL = 0.0, 4.0, 0.0
 
 
 def pose_idle(profiles, rings, t):
-    # 球看不见了，待机就正对镜头一点（原版 28.49/28.62 是贴着球面右上）
-    return base(profiles, gaze=(IDLE_YAW, IDLE_PITCH, REST_GAZE[2]), base_face=True)
+    # 球看不见了，待机就正对镜头：yaw/roll 0，两眼同宽、竖直、左右对称；
+    # pitch +4° 把眼位抬到中线以上（正好落在圆心会显得呆）
+    return base(profiles, gaze=(IDLE_YAW, IDLE_PITCH, IDLE_ROLL), base_face=True)
 
 
 def pose_wink(profiles, rings, t):

@@ -69,15 +69,17 @@ static void drawTileIcon(const CjkSurface &s, const HomeTile &tile, int16_t cx, 
   {
   case ICON_BLOB:
   {
-    // 小墨点：浅色团块 + 两只竖瞳（用底色挖出来，和页面里「眼睛是洞」同一个意思）
+    // 小墨点：浅色团块 + 两只竖瞳（用底色挖出来，和页面里「眼睛是洞」同一个意思）。
+    // 眼睛照 Bloub 页面量出来的比例缩：宽 0.186R、高 0.412R、中心距 0.53R。
+    // 一只眼睛是一条胶囊而不是两个叠起来的圆 —— 那样重叠处会鼓出腰，看着像粘在一起。
     const int16_t r = tile.iconScale;
     ui::fillCircleAA(s, cx, cy, r, COL_TEXT);
-    const int16_t er = r / 6;
-    const int16_t ex = r / 3, ey = r / 3;
-    ui::fillCircleAA(s, cx - ex, cy - ey, er, COL_TILE);
-    ui::fillCircleAA(s, cx - ex, cy - ey + er + 1, er, COL_TILE);
-    ui::fillCircleAA(s, cx + ex, cy - ey, er, COL_TILE);
-    ui::fillCircleAA(s, cx + ex, cy - ey + er + 1, er, COL_TILE);
+    const int16_t eyeR = (int16_t)(r * 0.093f + 0.5f);     // 半宽
+    const int16_t eyeStem = (int16_t)(r * 0.113f + 0.5f);  // 直段半长（两端半圆另算）
+    const int16_t eyeDX = (int16_t)(r * 0.267f + 0.5f);    // 中心距的一半
+    const int16_t eyeDY = -(r / 15);                       // 略微偏上，像在看你
+    for (int16_t sx = -1; sx <= 1; sx += 2)
+      ui::fillCapsuleAA(s, cx + sx * eyeDX, cy + eyeDY, eyeStem, eyeR, COL_TILE);
     break;
   }
   case ICON_NOTE:

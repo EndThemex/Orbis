@@ -2,6 +2,7 @@
 
 #include <Arduino_GFX_Library.h>
 #include <math.h>
+#include <string.h>
 
 #include "cjk_font.h"
 
@@ -57,6 +58,14 @@ inline void fillRect(const CjkSurface &s, int16_t x, int16_t y, int16_t w, int16
     h = s.h - y;
   if (w <= 0 || h <= 0)
     return;
+  // 铺底色基本都是纯黑，交给 memset 走 32bit 存储；逐像素 16bit 赋值慢一倍多，
+  // 而 bloub 每帧都要擦掉上一帧的整块脏区，这点差距会直接吃掉几毫秒
+  if (color == 0x0000u)
+  {
+    for (int16_t row = 0; row < h; row++)
+      memset(s.fb + (size_t)(y + row) * s.w + x, 0, (size_t)w * 2);
+    return;
+  }
   for (int16_t row = 0; row < h; row++)
   {
     uint16_t *p = s.fb + (size_t)(y + row) * s.w + x;
@@ -72,6 +81,30 @@ inline void fillCircleAA(const CjkSurface &s, int16_t cx, int16_t cy, int16_t r,
   for (int16_t y = cy - r - 1; y <= cy + r + 1; y++)
   {
     const float dy = y + 0.5f - cy;
+    for (int16_t x = cx - r - 1; x <= cx + r + 1; x++)
+    {
+      const float dx = x + 0.5f - cx;
+      const float d2 = dx * dx + dy * dy;
+      if (d2 > r2)
+        continue;
+      cjkBlendPixel(s, x, y, color, coverage(r - sqrtf(d2)));
+    }
+  }
+}
+
+// 竖立的胶囊：两端半圆 + 中间直边（半宽 r、直段半长 half_len）。
+// 主页 Bloub 图标的「竖瞳」用它 —— 以前是拿两个小圆上下叠出来，重叠的那一段
+// 会鼓出一个腰，近看像两只眼睛黏在一起；换成一段直线加两个半球就没有接缝了。
+inline void fillCapsuleAA(const CjkSurface &s, int16_t cx, int16_t cy, int16_t half_len,
+                          int16_t r, uint16_t color)
+{
+  const float edge = r + 0.5f;
+  const float r2 = edge * edge;
+  for (int16_t y = cy - half_len - r - 1; y <= cy + half_len + r + 1; y++)
+  {
+    // 竖向上超出直段的部分才计入距离，直段内的行就是一条直的竖边
+    const float over = fabsf(y + 0.5f - cy) - half_len;
+    const float dy = over > 0.0f ? over : 0.0f;
     for (int16_t x = cx - r - 1; x <= cx + r + 1; x++)
     {
       const float dx = x + 0.5f - cx;
