@@ -52,6 +52,11 @@ static const float DEG2RAD_F = 0.0174532925f;      // 角度 → 弧度
 static const float RING_TIP_MARGIN_DEG = 1.0f;     // 弧尖两侧多补的角度（约 4px）
 static const float RING_REDRAW_DEG = 6.0f;         // 单帧跳变超过这个角度就整屏重绘
 
+// 局部推屏暂存：宽上限取时间文字矩形（176），高上限取进度环脏矩形（8° 弧约 40px）。
+// 脏矩形按行拷成连续位图后再交给面板，写入量才跟「真正变化的像素」成正比。
+static const int16_t STAGE_W = 176;
+static const int16_t STAGE_H = 48;
+
 enum
 {
   SLOT_TITLE,
@@ -350,6 +355,11 @@ void MediaFace::begin(Arduino_GFX *panel, Arduino_Canvas *canvas, AmsClient *ams
   _bandBuf = (uint16_t *)malloc((size_t)SCROLL_W * SCROLL_MAX_H * 2);
   if (!_bandBuf)
     Serial.println("[UI] marquee buffer alloc FAILED, 超长文字仍用省略号");
+
+  // 局部推屏暂存（176x48x2 ≈ 17KB）
+  _stageBuf = (uint16_t *)malloc((size_t)STAGE_W * STAGE_H * 2);
+  if (!_stageBuf)
+    Serial.println("[UI] partial flush buffer alloc FAILED, 退回整行推屏");
 }
 
 void MediaFace::drawNoteIcon(int16_t cx, int16_t cy, int16_t scale, uint16_t color)
@@ -687,24 +697,54 @@ void MediaFace::render(const MediaInfo &info, AmsLinkState link)
 
 // ---------------- 局部刷新 ----------------
 
-// 把 framebuffer 的 [y, y+h) 整行推给面板。走的是和 canvas->flush() 完全相同的
-// 调用形式（起点 0、宽 SCREEN_W、源指针直接指向 fb），所以面板像素与 framebuffer
-// 严格一一对应；宽度恒为 466（偶数）也避开了零宽/奇数宽度的窗口问题。
-void MediaFace::flushRows(int16_t y, int16_t h)
+// 把 framebuffer 里的一块脏矩形推给面板。
+//
+// 早期版本按「整行宽 466」推屏：进度环每帧只改约 10x10px，却要推 466x15 ≈ 14KB，
+// 按 QSPI 80MHz（约 40MB/s）算要 350µs，相当于面板 60Hz 扫描的 10 条线。写入窗口
+// 里还夹着歌名 / 歌手 / 时间的行，写与扫描重叠那几行会出现 1px 级的行错位，
+// 22px 灰阶细笔画上肉眼就是「文字上下抖」。
+//
+// 这里只推脏矩形本身：源的跨行不连续（stride 是 SCREEN_W），而 Arduino_TFT 的
+// draw16bitRGBBitmap 会把源指针当连续 w*h 像素读，直接从 fb 里取子矩形会让第二行
+// 起整体错位，所以先按行拷进暂存缓冲，再一次推成连续位图。
+void MediaFace::flushRect(int16_t x, int16_t y, int16_t w, int16_t h)
 {
-  if (!_surf.fb || !_panel)
+  if (!_surf.fb || !_panel || w <= 0 || h <= 0)
     return;
 
+  if (x < 0)
+  {
+    w += x;
+    x = 0;
+  }
   if (y < 0)
   {
     h += y;
     y = 0;
   }
+  if (x + w > SCREEN_W)
+    w = SCREEN_W - x;
   if (y + h > SCREEN_H)
     h = SCREEN_H - y;
-  if (h <= 0)
+  if (w <= 0 || h <= 0)
     return;
 
+  // 偶数对齐：QSPI 按 16bit 打包像素，偶起点的偶宽窗口不会有半个像素的余量
+  x &= ~1;
+  w = (int16_t)((w + 1) & ~1);
+  if (x + w > SCREEN_W)
+    w = SCREEN_W - x;
+
+  if (_stageBuf && w <= STAGE_W && h <= STAGE_H)
+  {
+    for (int16_t row = 0; row < h; row++)
+      memcpy(_stageBuf + (size_t)row * w, _surf.fb + (size_t)(y + row) * SCREEN_W + x,
+             (size_t)w * 2);
+    _panel->draw16bitRGBBitmap(x, y, _stageBuf, w, h);
+    return;
+  }
+
+  // 暂存缓冲不可用/矩形超限：退回整行宽推屏（源是整行连续，可以直接传指针）
   _panel->draw16bitRGBBitmap(0, y, _surf.fb + (size_t)y * SCREEN_W, SCREEN_W, h);
 }
 
@@ -735,7 +775,7 @@ void MediaFace::updateRing(const MediaInfo &info, AmsLinkState link)
   int16_t bx0, by0, bx1, by1;
   wedgeBBox(a0, a1, bx0, by0, bx1, by1);
   paintRingRect(_surf, bx0, by0, bx1, by1, deg, true);
-  flushRows(by0, (int16_t)(by1 - by0 + 1));
+  flushRect(bx0, by0, (int16_t)(bx1 - bx0 + 1), (int16_t)(by1 - by0 + 1));
   _ringDeg = deg;
 }
 
@@ -759,12 +799,12 @@ void MediaFace::updateTimeText(const MediaInfo &info, AmsLinkState link)
   int16_t w = (int16_t)((oldW > newW ? oldW : newW) + 8);
   if (w > maxW)
     w = maxW;
-  const int16_t x0 = (SCREEN_W - w) / 2;
+  const int16_t x0 = (int16_t)(((SCREEN_W - w) / 2) & ~1);
   const int16_t h = FONT_BODY.lineHeight;
 
   fillRectFb(_surf, x0, TIME_Y, w, h, COL_BG);
   drawCentered(_surf, FONT_BODY, TIME_Y, COL_DIM, text);
-  flushRows(TIME_Y, h);
+  flushRect(x0, TIME_Y, w, h);
 
   strncpy(_timeText, text, sizeof(_timeText) - 1);
   _timeText[sizeof(_timeText) - 1] = 0;

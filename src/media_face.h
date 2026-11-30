@@ -49,7 +49,7 @@ private:
   // 增量刷新
   void updateRing(const MediaInfo &info, AmsLinkState link);
   void updateTimeText(const MediaInfo &info, AmsLinkState link);
-  void flushRows(int16_t y, int16_t h);
+  void flushRect(int16_t x, int16_t y, int16_t w, int16_t h);
 
   // 滚动文字：放得下就居中静态显示，放不下就在窗口内横向滚动
   void drawScrollingText(int slot, const CjkFont &font, int16_t yTop, uint16_t color,
@@ -87,4 +87,5 @@ private:
 
   Marquee _marquee[3] = {};
   uint16_t *_bandBuf = nullptr;   // 滚动带区渲染缓冲（PSRAM）
+  uint16_t *_stageBuf = nullptr;  // 局部推屏暂存（PSRAM，按行拷成连续位图）
 };
