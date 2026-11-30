@@ -4,17 +4,23 @@
 #include <TouchDrvCSTXXX.hpp>
 
 #include "ams_client.h"
+#include "apps.h"
 #include "board_pins.h"
 #include "config.h"
+#include "home_face.h"
 #include "media_face.h"
 
 // 显示
 static Arduino_DataBus *bus = nullptr;
 static Arduino_CO5300 *gfx = nullptr;
 
-// 媒体页 + AMS
+// 功能页 + AMS（AMS 一直在后台跑，主页也靠它显示连接状态）
 static AmsClient ams;
-static MediaFace face;
+static HomeFace home;
+static MediaFace media;
+
+// 当前显示的功能页；APP_NONE 只用于「还没进过任何页面」的初始状态
+static AppId currentApp = APP_NONE;
 
 // 触摸
 static TouchDrvCST92xx touch;
@@ -27,6 +33,12 @@ static bool screenOn = true;
 static bool pmuOk = false;
 static uint32_t lastPwrPollMs = 0;
 static uint32_t lastPwrEdgeMs = 0;
+
+// BOOT 按键
+static bool bootDown = false;
+static uint32_t bootDownMs = 0;
+static uint32_t lastBootPollMs = 0;
+static uint32_t lastBootClickMs = 0;
 
 // AXP2101 寄存器（只用 PWRKEY 边沿中断，够用且不引第三方库）
 #define AXP2101_REG_IC_TYPE 0x03
@@ -86,6 +98,66 @@ static Arduino_Canvas *createCanvas()
   return canvas;
 }
 
+// ---------------- 功能页切换 ----------------
+// 两个页面共用同一块 canvas，各自进来第一件事就是整屏重绘，所以直接切就行。
+// 切页时同步补画一帧：等下一次 loop 再画的话，屏幕会先黑一下/停在上一页几十毫秒。
+
+static void invalidateActive()
+{
+  switch (currentApp)
+  {
+  case APP_MEDIA:
+    media.invalidate();
+    break;
+  case APP_HOME:
+  default:
+    home.invalidate();
+    break;
+  }
+}
+
+static void tickActive()
+{
+  switch (currentApp)
+  {
+  case APP_MEDIA:
+    media.tick();
+    break;
+  case APP_HOME:
+  default:
+    home.tick();
+    break;
+  }
+}
+
+static void enterApp(AppId app)
+{
+  if (app == APP_NONE || app == currentApp)
+    return;
+
+  const AppId prev = currentApp;
+  currentApp = app;
+  Serial.printf("[UI] enter app %d\n", (int)app);
+
+  invalidateActive();
+  if (screenOn)
+    tickActive();
+
+  // 页面先画出来再动蓝牙：协议栈初始化要几百毫秒，别让人盯着主页等。
+  // 媒体页第一帧就是「等待 iPhone 连接」，等广播起来了自然会连上。
+  if (app == APP_MEDIA)
+  {
+    if (!ams.started())
+      ams.begin();
+    else
+      ams.resume();
+  }
+  else if (prev == APP_MEDIA)
+  {
+    ams.suspend();
+  }
+}
+
 static void initTouch()
 {
   pinMode(TP_RESET, OUTPUT);
@@ -143,9 +215,9 @@ static void screenWake()
   if (screenOn)
     return;
   screenOn = true;
-  // 息屏期间没跑 face.tick()，先在黑屏下补画一帧再恢复亮度，避免闪出旧画面
-  face.invalidate();
-  face.tick();
+  // 息屏期间没跑 tick()，先在黑屏下补画一帧再恢复亮度，避免闪出旧画面
+  invalidateActive();
+  tickActive();
   gfx->setBrightness(CLOCK_BRIGHTNESS);
   Serial.println("[PWR] screen on");
 }
@@ -171,14 +243,74 @@ static void pollTouch()
         screenWake();
         return;
       }
-      const bool hit = face.onTouch(x[0], y[0]);
-      Serial.printf("[TOUCH] down (%d,%d) pts=%u hit=%d\n", x[0], y[0], points, hit);
+      // 主页：点中图标就进对应的功能页；功能页：自己处理按键
+      if (currentApp == APP_HOME)
+      {
+        const AppId hit = home.onTouch(x[0], y[0]);
+        Serial.printf("[TOUCH] down (%d,%d) pts=%u -> app %d\n", x[0], y[0], points, (int)hit);
+        enterApp(hit);
+      }
+      else
+      {
+        const bool hit = media.onTouch(x[0], y[0]);
+        Serial.printf("[TOUCH] down (%d,%d) pts=%u hit=%d\n", x[0], y[0], points, hit);
+      }
     }
   }
   else
   {
     touchDown = false;
   }
+}
+
+// ---------------- BOOT 键：退回主页 ----------------
+// 只认「短按」：按住 ≥25ms（滤掉抖动）、松开时总时长 ≤900ms 才算一次单击。
+// 长按这里不处理，留给以后做配网/复位之类。
+static void initBootButton()
+{
+  pinMode(BOOT_BTN, INPUT_PULLUP);
+  bootDown = (digitalRead(BOOT_BTN) == LOW);
+}
+
+static void onBootClick()
+{
+  if (!screenOn)
+  {
+    // 黑屏时按 BOOT 只负责点亮，不切页（避免一按就退到看不出来的一页）
+    screenWake();
+    return;
+  }
+  if (currentApp == APP_HOME)
+    return;
+
+  Serial.println("[UI] BOOT click -> home");
+  enterApp(APP_HOME);
+}
+
+static void pollBootButton()
+{
+  if (millis() - lastBootPollMs < 10)
+    return;
+  lastBootPollMs = millis();
+
+  const bool down = (digitalRead(BOOT_BTN) == LOW);
+  if (down && !bootDown)
+  {
+    bootDown = true;
+    bootDownMs = millis();
+    return;
+  }
+  if (down || !bootDown)
+    return;
+
+  bootDown = false;
+  const uint32_t held = millis() - bootDownMs;
+  if (held < 25 || held > 900)
+    return;
+  if (millis() - lastBootClickMs < 180)   // 连击去抖
+    return;
+  lastBootClickMs = millis();
+  onBootClick();
 }
 
 static void initPmu()
@@ -235,26 +367,32 @@ void setup()
 {
   Serial.begin(115200);
   delay(200);
-  Serial.println("\n[Orbis] media remote boot");
+  Serial.println("\n[Orbis] launcher boot");
 
   initDisplay();
   Arduino_Canvas *canvas = createCanvas();
 
-  face.begin(gfx, canvas, &ams);
+  home.begin(gfx, canvas);
+  media.begin(gfx, canvas, &ams);
   initTouch();
   initPmu();
+  initBootButton();
 
-  ams.begin();
-  face.tick();   // 立刻出一帧「等待配对」，别让屏幕空着
+  // 不在这里 ams.begin()：BLE 由 enterApp(APP_MEDIA) 按需拉起
+  // 开机先进主页：选功能，再点进对应页面；BOOT 键随时退回主页
+  enterApp(APP_HOME);
 }
 
 void loop()
 {
-  ams.loop();
+  // 主页期间不跑 AMS（蓝牙没启动/已挂起），省掉每轮的状态机开销
+  if (currentApp == APP_MEDIA)
+    ams.loop();
   pollPowerKey();
+  pollBootButton();
   pollTouch();
   if (screenOn)
-    face.tick();
-  // 5ms 让 UI 的 30fps 节拍更准（tick 内部自己按 FRAME_MS 限流，不会多画）
+    tickActive();
+  // 5ms 让 UI 的 30fps 节拍更准（tick 内部自己按帧限流，不会多画）
   delay(5);
 }

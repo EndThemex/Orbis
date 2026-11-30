@@ -41,6 +41,9 @@ static BLERemoteCharacteristic *s_remoteCommand = nullptr;
 static uint32_t s_lastTryMs = 0;
 static uint8_t s_tryCount = 0;
 static volatile bool s_clientStale = false;   // 新链路建立，旧的虚拟连接要重建
+static volatile bool s_started = false;       // 协议栈初始化过（begin 之后）
+static volatile bool s_suspended = false;     // 已回主页：不许广播、不许自动重连
+static uint8_t s_peerBda[6] = {0};            // 当前物理链路对端地址（suspend 断链用）
 
 // ---------------- 小工具 ----------------
 
@@ -214,6 +217,7 @@ class AmsServerCallbacks : public BLEServerCallbacks
   {
     s_peer = BLEAddress(param->connect.remote_bda);
     s_peerType = param->connect.ble_addr_type;
+    memcpy(s_peerBda, param->connect.remote_bda, sizeof(s_peerBda));
     s_peerValid = true;
     s_linked = true;
     s_authenticated = false;
@@ -226,6 +230,14 @@ class AmsServerCallbacks : public BLEServerCallbacks
 
     s_clientStale = true;   // 旧链路上的虚拟客户端连接已失效，交给 loop 重建
 
+    // 已经在主页了（suspend 之后才连上来的残留连接）：不加密、直接踢掉
+    if (s_suspended)
+    {
+      Serial.println("[AMS] connect while suspended, drop");
+      esp_ble_gap_disconnect(param->connect.remote_bda);
+      return;
+    }
+
     // 主动发起加密 → 未配对时 iPhone 会弹配对框
     esp_ble_set_encryption(param->connect.remote_bda, ESP_BLE_SEC_ENCRYPT);
     Serial.printf("[AMS] connected, addr=%s\n", s_peer.toString().c_str());
@@ -237,6 +249,7 @@ class AmsServerCallbacks : public BLEServerCallbacks
     s_authenticated = false;
     s_amsReady = false;
     s_peerValid = false;
+    memset(s_peerBda, 0, sizeof(s_peerBda));
     s_entityUpdate = nullptr;
     s_remoteCommand = nullptr;
     s_hasPasskey = false;
@@ -246,6 +259,13 @@ class AmsServerCallbacks : public BLEServerCallbacks
     // 不在这里调 esp_ble_gattc_close：回调跑在 BT 任务里，交给 loop 处理更安全
     if (s_client)
       s_clientStale = true;
+
+    if (s_suspended)
+    {
+      // 回主页自己断的链，别又广播回去把 iPhone 拉回来
+      Serial.println("[AMS] disconnected (suspended)");
+      return;
+    }
 
     Serial.println("[AMS] disconnected, resume advertising");
     BLEDevice::startAdvertising();
@@ -363,6 +383,11 @@ static bool startAmsClient()
 
 void AmsClient::begin()
 {
+  // 只在第一次进媒体页时走一遍：协议栈初始化 + 广播配置。之后再进来只 resume()。
+  s_started = true;
+  s_suspended = false;
+  memset(s_peerBda, 0, sizeof(s_peerBda));
+
   BLEDevice::init(BLE_DEVICE_NAME);
   BLEDevice::setPower(ESP_PWR_LVL_P9);
 
@@ -406,6 +431,50 @@ void AmsClient::begin()
   Serial.printf("[AMS] advertising as \"%s\"\n", BLE_DEVICE_NAME);
 }
 
+void AmsClient::suspend()
+{
+  if (!s_started || s_suspended)
+    return;
+  s_suspended = true;
+
+  // 先停广播：否则断开回调里会 startAdvertising，iPhone 立刻又连回来
+  BLEAdvertising *advertising = BLEDevice::getAdvertising();
+  if (advertising)
+    advertising->stop();
+
+  // 虚拟 GATT 客户端连接（挂在同一条物理链路上）先收掉
+  if (s_client && s_client->isConnected())
+    s_client->disconnect();
+
+  // 再断物理链路：onDisconnect 看到 s_suspended 就不会重新广播
+  if (s_linked)
+    esp_ble_gap_disconnect(s_peerBda);
+
+  Serial.println("[AMS] suspended, advertising stopped");
+}
+
+void AmsClient::resume()
+{
+  if (!s_started)
+  {
+    begin();
+    return;
+  }
+  if (!s_suspended)
+    return;
+
+  s_suspended = false;
+  s_tryCount = 0;
+  s_lastTryMs = 0;
+  BLEDevice::startAdvertising();
+  Serial.println("[AMS] resumed, advertising");
+}
+
+bool AmsClient::started() const
+{
+  return s_started;
+}
+
 void AmsClient::loop()
 {
   // 链路已断：把旧链路上的虚拟 GATT 客户端连接收掉（不能在 BT 回调里做）
@@ -415,6 +484,9 @@ void AmsClient::loop()
       s_client->disconnect();
     s_clientStale = false;
   }
+
+  if (s_suspended)
+    return;
 
   if (!s_linked)
     return;

@@ -31,6 +31,11 @@
 // 状态寄存器 0x48~0x4A 一一对应
 #define IIC_ADDR_AXP2101 0x34
 
+// ---- BOOT 按键（板载 BOOT，接 GPIO0，按下拉低）----
+// 运行期作为「返回主页」键。注意 GPIO0 是 strapping 引脚：开机瞬间按住会进下载模式，
+// 所以程序里只在 setup 之后才把它当普通输入用。
+#define BOOT_BTN 0
+
 // ---- SD 卡（1-bit SDMMC，挂载期间勿复用 GPIO1/2/3）----
 #define SDMMC_CLK 2
 #define SDMMC_CMD 1

@@ -8,6 +8,17 @@
 #include "board_pins.h"
 #include "cjk_font.h"
 #include "config.h"
+#include "ui_draw.h"
+
+// 抗锯齿几何统一在 ui_draw.h 里，这里只把用到的几个引进当前作用域，
+// 免得下面的绘制代码到处写 ui:: 前缀
+using ui::coverage;
+using ui::drawCentered;
+using ui::fillCircleAA;
+using ui::fillTriangleAA;
+using ui::imax;
+using ui::imin;
+using ui::strokeCircleAA;
 
 // ---------------- 几何 ----------------
 static const int16_t CX = SCREEN_W / 2;
@@ -66,105 +77,17 @@ enum
 };
 
 // ---------------- 配色 ----------------
-#define RGB565(r, g, b) ((uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | ((b) >> 3)))
 
-static const uint16_t COL_BG = RGB565(0, 0, 0);
-static const uint16_t COL_RING = RGB565(38, 46, 60);
-static const uint16_t COL_ACCENT = RGB565(0, 214, 255);
-static const uint16_t COL_TEXT = RGB565(232, 238, 248);
-static const uint16_t COL_DIM = RGB565(176, 188, 208);
-static const uint16_t COL_DIMMER = RGB565(104, 116, 136);
-static const uint16_t COL_WARN = RGB565(255, 176, 32);
+static const uint16_t COL_BG = UI_RGB565(0, 0, 0);
+static const uint16_t COL_RING = UI_RGB565(38, 46, 60);
+static const uint16_t COL_ACCENT = UI_RGB565(0, 214, 255);
+static const uint16_t COL_TEXT = UI_RGB565(232, 238, 248);
+static const uint16_t COL_DIM = UI_RGB565(176, 188, 208);
+static const uint16_t COL_DIMMER = UI_RGB565(104, 116, 136);
+static const uint16_t COL_WARN = UI_RGB565(255, 176, 32);
 
 // ---------------- 抗锯齿 ----------------
-// 全部直接按覆盖率混合到 canvas framebuffer：Arduino_GFX 的圆形/三角形都是
-// Bresenham 硬边，466px 圆屏上台阶非常明显，这里改成逐像素算覆盖率。
-// d = 到形状边缘的距离（像素，正值在形状内部）；返回 1/16 覆盖率
-static inline uint8_t coverage(float d)
-{
-  if (d <= -0.5f)
-    return 0;
-  if (d >= 0.5f)
-    return 16;
-  return (uint8_t)((d + 0.5f) * 16.0f + 0.5f);
-}
-
-static inline int16_t imin(int16_t a, int16_t b) { return a < b ? a : b; }
-static inline int16_t imax(int16_t a, int16_t b) { return a > b ? a : b; }
-
-static void fillCircleAA(const CjkSurface &s, int16_t cx, int16_t cy, int16_t r, uint16_t color)
-{
-  const float edge = r + 0.5f;
-  const float r2 = edge * edge;
-  for (int16_t y = cy - r - 1; y <= cy + r + 1; y++)
-  {
-    const float dy = y + 0.5f - cy;
-    for (int16_t x = cx - r - 1; x <= cx + r + 1; x++)
-    {
-      const float dx = x + 0.5f - cx;
-      const float d2 = dx * dx + dy * dy;
-      if (d2 > r2)
-        continue;
-      cjkBlendPixel(s, x, y, color, coverage(r - sqrtf(d2)));
-    }
-  }
-}
-
-static void strokeCircleAA(const CjkSurface &s, int16_t cx, int16_t cy, float r,
-                           float width, uint16_t color)
-{
-  const float half = width * 0.5f;
-  const float ro = r + half, ri = r - half;
-  const float ro2 = (ro + 0.5f) * (ro + 0.5f);
-  const float ri2 = (ri - 0.5f) * (ri - 0.5f);
-  const int16_t yr = (int16_t)ceilf(ro + 0.5f);
-  for (int16_t y = cy - yr; y <= cy + yr; y++)
-  {
-    const float dy = y + 0.5f - cy;
-    for (int16_t x = cx - yr; x <= cx + yr; x++)
-    {
-      const float dx = x + 0.5f - cx;
-      const float d2 = dx * dx + dy * dy;
-      if (d2 > ro2 || d2 < ri2)
-        continue;
-      const float dist = sqrtf(d2);
-      cjkBlendPixel(s, x, y, color, coverage(fminf(ro - dist, dist - ri)));
-    }
-  }
-}
-
-// 点到有向边的距离；inside 表示三角形第三个顶点在边的哪一侧
-static inline float edgeDist(float px, float py, float qx, float qy, float tx, float ty,
-                             float x, float y)
-{
-  const float ex = qx - px, ey = qy - py;
-  const float len = sqrtf(ex * ex + ey * ey);
-  if (len <= 0.0f)
-    return 1e9f;
-  const float d = (ex * (y - py) - ey * (x - px)) / len;
-  return ((ex * (ty - py) - ey * (tx - px)) < 0.0f) ? -d : d;
-}
-
-static void fillTriangleAA(const CjkSurface &s, int16_t x0, int16_t y0, int16_t x1, int16_t y1,
-                           int16_t x2, int16_t y2, uint16_t color)
-{
-  const int16_t xa = imin(imin(x0, x1), x2), xb = imax(imax(x0, x1), x2);
-  const int16_t ya = imin(imin(y0, y1), y2), yb = imax(imax(y0, y1), y2);
-  for (int16_t y = ya; y <= yb; y++)
-  {
-    const float py = y + 0.5f;
-    for (int16_t x = xa; x <= xb; x++)
-    {
-      const float px = x + 0.5f;
-      const float d = fminf(edgeDist(x0, y0, x1, y1, x2, y2, px, py),
-                            fminf(edgeDist(x1, y1, x2, y2, x0, y0, px, py),
-                                  edgeDist(x2, y2, x0, y0, x1, y1, px, py)));
-      if (d <= -0.5f)
-        continue;
-      cjkBlendPixel(s, x, y, color, coverage(d));
-    }
-  }
-}
+// 全部直接按覆盖率混合到 canvas framebuffer，实现见 ui_draw.h（主页共用同一套）。
 
 // 圆环扇区的一段（同一行只跑环带内的像素，避免整圆 bbox 全扫）
 static void ringSpanC(const CjkSurface &s, int16_t y, float dy, int16_t xFrom, int16_t xTo,
@@ -193,35 +116,6 @@ static void ringSpanC(const CjkSurface &s, int16_t y, float dy, int16_t xFrom, i
     const uint8_t cov = (uint8_t)(((uint16_t)rc * ac + 8) >> 4);
     if (cov)
       cjkBlendPixel(s, x, y, COL_ACCENT, cov);
-  }
-}
-
-static void fillRectFb(const CjkSurface &s, int16_t x, int16_t y, int16_t w, int16_t h,
-                       uint16_t color)
-{
-  if (!s.fb || w <= 0 || h <= 0)
-    return;
-  if (x < 0)
-  {
-    w += x;
-    x = 0;
-  }
-  if (y < 0)
-  {
-    h += y;
-    y = 0;
-  }
-  if (x + w > s.w)
-    w = s.w - x;
-  if (y + h > s.h)
-    h = s.h - y;
-  if (w <= 0 || h <= 0)
-    return;
-  for (int16_t row = 0; row < h; row++)
-  {
-    uint16_t *p = s.fb + (size_t)(y + row) * s.w + x;
-    for (int16_t i = 0; i < w; i++)
-      p[i] = color;
   }
 }
 
@@ -281,7 +175,7 @@ static void paintRingRect(const CjkSurface &s, int16_t bx0, int16_t by0, int16_t
     return;
 
   if (clear)
-    fillRectFb(s, bx0, by0, bx1 - bx0 + 1, by1 - by0 + 1, COL_BG);
+    ui::fillRect(s, bx0, by0, bx1 - bx0 + 1, by1 - by0 + 1, COL_BG);
 
   const float ro2 = (RING_R_OUT + 0.5f) * (RING_R_OUT + 0.5f);
   const float ri2 = (RING_R_IN - 0.5f) * (RING_R_IN - 0.5f);
@@ -311,13 +205,6 @@ static void paintRingRect(const CjkSurface &s, int16_t bx0, int16_t by0, int16_t
         ringSpanC(s, y, dy, l0, r1, deg);
     }
   }
-}
-
-static int drawCentered(const CjkSurface &s, const CjkFont &font, int yTop,
-                        uint16_t color, const char *text)
-{
-  const int w = cjkTextWidth(font, text);
-  return cjkDrawText(s, (SCREEN_W - w) / 2, yTop, font, color, text);
 }
 
 static void formatTime(float seconds, char *out, size_t cap)
@@ -364,12 +251,8 @@ void MediaFace::begin(Arduino_GFX *panel, Arduino_Canvas *canvas, AmsClient *ams
 
 void MediaFace::drawNoteIcon(int16_t cx, int16_t cy, int16_t scale, uint16_t color)
 {
-  // 简化的八分音符：符头 + 符干 + 旗
-  fillCircleAA(_surf, cx - scale, cy + scale, scale, color);
-  _gfx->fillRect(cx - scale / 2, cy - scale * 2, scale / 2 + 1, scale * 3, color);
-  fillTriangleAA(_surf, cx - scale / 2, cy - scale * 2,
-                 cx - scale / 2, cy - scale,
-                 cx + scale, cy - scale * 2 + scale / 2, color);
+  // 图标形状在 ui_draw.h 里，主页的媒体图标用的是同一份
+  ui::drawNoteIcon(_surf, cx, cy, scale, color);
 }
 
 void MediaFace::drawHeader(AmsLinkState link, const MediaInfo &info)
@@ -802,7 +685,7 @@ void MediaFace::updateTimeText(const MediaInfo &info, AmsLinkState link)
   const int16_t x0 = (int16_t)(((SCREEN_W - w) / 2) & ~1);
   const int16_t h = FONT_BODY.lineHeight;
 
-  fillRectFb(_surf, x0, TIME_Y, w, h, COL_BG);
+  ui::fillRect(_surf, x0, TIME_Y, w, h, COL_BG);
   drawCentered(_surf, FONT_BODY, TIME_Y, COL_DIM, text);
   flushRect(x0, TIME_Y, w, h);
 

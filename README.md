@@ -1,8 +1,10 @@
 # Orbis
 
 Waveshare **ESP32-S3-Touch-AMOLED-1.75**（466×466 CO5300 QSPI 圆屏）上的 Arduino / PlatformIO 工程。
-当前进度：**v0.2 媒体遥控** —— BLE 走 Apple Media Service（AMS），显示 iPhone 正在播放的歌名/歌手/专辑/进度，
-点屏幕控制上一首 / 播放暂停 / 下一首，PWR 键亮灭屏。旧的模拟表盘代码仍在仓库里但 `main.cpp` 已不引用。
+当前进度：**v0.3 主页 + 媒体遥控** —— 开机先进主页（功能选择），点图标进入媒体页；
+**蓝牙只在媒体页里启动**（主页不广播、不连手机），媒体页走 Apple Media Service（AMS），
+显示 iPhone 正在播放的歌名/歌手/专辑/进度，点屏幕控制上一首 / 播放暂停 / 下一首；
+**单击 BOOT 键退回主页**（顺带停广播并断开），PWR 键亮灭屏。旧的模拟表盘代码仍在仓库里但 `main.cpp` 已不引用。
 
 ## 硬件
 
@@ -20,10 +22,13 @@ Waveshare **ESP32-S3-Touch-AMOLED-1.75**（466×466 CO5300 QSPI 圆屏）上的 
 
 ```
 platformio.ini          # 平台 / Flash / PSRAM / 依赖
-include/board_pins.h    # 官方引脚定义
+include/board_pins.h    # 官方引脚定义（含 BOOT 键 GPIO0）
 include/config.h        # WiFi、时区、NTP、亮度、BLE 设备名、触摸校准
-src/main.cpp            # 启动、显示/触摸/PMIC 初始化、屏幕开关、主循环
-src/media_face.h/.cpp   # 媒体页绘制（布局常量、圆环、按钮、抗锯齿几何都在这里）
+src/main.cpp            # 启动、功能页路由（主页 / 媒体页）、屏幕开关、BOOT 键、主循环
+src/home_face.h/.cpp    # 主页：功能图标网格、连接状态行、点选进入
+src/apps.h              # 功能（App）枚举表，加新功能从这里开始
+src/ui_draw.h           # 覆盖率抗锯齿几何 + 居中文字 + 音符图标（两个页面共用）
+src/media_face.h/.cpp   # 媒体页绘制（布局常量、圆环、按钮）
 src/ams_client.h/.cpp   # BLE + AMS 协议（配对、Remote Command、播放信息解析）
 src/cjk_font.h/.cpp     # 2bpp 灰阶点阵字体渲染 + RGB565 alpha 混合
 src/font_title_30.cpp   # 30px 标题字体（10711 字形，2bpp，约 2.2MB 位图）
@@ -32,6 +37,7 @@ src/font_num_52.cpp     # 52px 配对码数字（0-9 + 空格，2bpp，约 3KB �
 src/clock_face.h/.cpp   # 旧表盘（main.cpp 未引用，仅保留几何代码与预览文档）
 tools/gen_font.py       # 字体生成脚本（FreeType 灰阶 → 2bpp 打包成 .cpp）
 tools/preview_face.py   # 不开硬件、离线渲染媒体页预览图（核对布局/抗锯齿）
+tools/preview_home.py   # 不开硬件、离线渲染主页预览图（纯标准库，不依赖 numpy/Pillow）
 docs/                   # 预览图与巡检资料
 ```
 
@@ -44,22 +50,96 @@ docs/                   # 预览图与巡检资料
 3. 烧录：`pio run -t upload`（默认 `upload_speed = 921600`，失败可降到 460800）
 4. 看日志：`pio device monitor`
 
-使用流程：开机后屏幕显示「等待 iPhone 配对」，在 iPhone 的「设置 → 蓝牙」里选 `Orbis`；
-若弹出配对码，屏幕会用 52px 数字显示（`在 iPhone 上输入此配对码`），配对完成后显示当前播放，
-点屏幕底部三个圆钮控制上一首 / 播放暂停 / 下一首，PWR 键亮灭屏。
+使用流程：开机先显示**主页**（品牌字 + 功能图标，**此时蓝牙还没启动**），轻触「媒体」图标才进媒体页、
+同时把 BLE 拉起来开始广播；在 iPhone 的「设置 → 蓝牙」里选 `Orbis`，若弹出配对码，屏幕会用 52px 数字显示
+（`在 iPhone 上输入此配对码`），配对完成后显示当前播放，点屏幕底部三个圆钮控制上一首 / 播放暂停 / 下一首；
+**单击 BOOT 键随时退回主页**（退出时停广播并断开 iPhone；黑屏时按 BOOT 只点亮屏幕，不切页），PWR 键亮灭屏。
 
-串口正常输出（媒体页版本）：
+串口正常输出（主页 + 进媒体页）：
 
 ```
-[Orbis] media remote boot
+[Orbis] launcher boot
 [LCD] CO5300 ready 466x466
 [LCD] canvas ready (PSRAM framebuffer)
 [I2C] found: 0x34 0x51 0x5A ...
 [TOUCH] CST9217 ready, ...
 [PMU] AXP2101 online, IC type=0x4A
+[UI] enter app 0
+[TOUCH] down (233,214) pts=1 -> app 1
+[UI] enter app 1
+[AMS] advertising as "Orbis"
+...
+[UI] BOOT click -> home
+[UI] enter app 0
+[AMS] suspended, advertising stopped
 ```
 
-## 媒体页（当前主界面）
+> 注意日志顺序：开机只有 `[UI] enter app 0`（主页），不会出现 `[AMS] advertising`；
+> 点了媒体图标才看到 `[AMS] advertising as "Orbis"`。退到主页时先画主页、再 `suspended`。
+
+## 主页（开机首屏）
+
+![主页](docs/media_home.png)
+
+开机先落到主页，选功能再进去；任何功能页里单击 **BOOT** 都退回主页。主页是**完全静态**的一页：
+不启动蓝牙、不显示连接状态、没有动画，只在「切进来」和「息屏唤醒」时各画一帧。
+
+### 蓝牙按需启动
+
+| 时机 | 动作 |
+|---|---|
+| 开机 / 停在主页 | 完全不碰 BLE（协议栈都没 init，省 RAM 和电） |
+| 第一次点进媒体页 | `AmsClient::begin()`：初始化协议栈 + 开始广播 |
+| 之后每次点进媒体页 | `AmsClient::resume()`：重新广播（已绑定的 iPhone 几秒内自动连回） |
+| 退回主页 | `AmsClient::suspend()`：停广播 → 断虚拟 GATT 连接 → 断物理链路，`onDisconnect` 里看到挂起标志就不再广播 |
+| 主页期间 | `loop()` 里不跑 `ams.loop()`，AMS 状态机整段停转 |
+
+- 目的：主页不会一开机就去连 iPhone，也不会在你只想看看主页/待机时占着蓝牙。
+- 回媒体页能不能自动连回来，取决于 iOS 对「广播里索取 AMS」的外设的自动重连行为
+  （已绑定 + Service Solicitation，正常几秒内连回）。实机上如果发现停广播后再也不自动连，
+  就得在 iPhone「设置 → 蓝牙」里点一下 `Orbis`，或者改成「主页里保留链路、只停订阅」的方案。
+- 取舍：`suspend()` 只停广播 + 断开，**协议栈仍保持初始化**（反复 `BLEDevice::deinit()` / `init()`
+  容易踩到 Bluedroid 的内存和绑定恢复问题，收益不大）。真要彻底断电，可以在 `suspend()` 里接
+  `esp_bt_controller_disable()`，那就需要重新测试绑定恢复流程。
+
+### 布局（圆心 233,233，常量在 `src/home_face.cpp` 顶部）
+
+| 内容 | 位置 | 字体 / 样式 |
+|---|---|---|
+| 外圈（和媒体页同一圈，切页时容器连续） | r=224–230 | — |
+| 品牌字「Orbis」 | y=100 | FONT_BODY 22px，次级灰 |
+| 功能图标（圆形底 r=76 + 强调色图标） | 中心 (233, 214) | 音符图标 scale=17 |
+| 功能名 | y=296 | FONT_TITLE 30px |
+| 一句话说明 | y=336 | FONT_BODY 22px，次级灰 |
+| 底部提示「轻触图标进入」 | y=396 | FONT_BODY 22px，更次一级灰 |
+
+- 图标按 `APPS[]` 的条数自动横向摊开（`TILE_GAP = 168`，只有一条时正好居中），
+  文字各自跟图标居中，所以将来加第二个功能不用重排版面。
+- 命中半径比图标大 12px（`TILE_HIT_PAD`），圆屏上用拇指点不容易点空。
+- 主页没有动画也没有轮询：`tick()` 只在 `invalidate()`（切进来 / 息屏唤醒）之后画一帧就返回，
+  不持有 `AmsClient`，所以主页期间 CPU 基本只有 10~20ms 一次的按键和触摸轮询。
+
+### 加一个新功能（三步）
+
+1. `src/apps.h` 加枚举值（`APP_xxx`）；
+2. `src/home_face.cpp` 的 `APPS[]` 加一行：`{APP_xxx, "名字", "一句话说明", 图标枚举, scale}`，
+   新图标在 `drawTileIcon()` 里加一个 `case`（`ui_draw.h` 里有现成的圆/三角/描边可用）；
+3. `src/main.cpp` 里 `begin()` 一下新的 Face，并在 `enterApp()` / `tickActive()` / `invalidateActive()`
+   三个 `switch` 里加分支，然后在 `pollTouch()` 里把触摸转给它。
+
+`main.cpp` 只做路由：`currentApp`（`AppId`）+ `enterApp()` 切页，切页时会**立刻**补画一帧
+（否则屏幕会停在上一页几十毫秒）；息屏时不 tick，点亮前先 `invalidate()` 再补一帧，和以前一样。
+
+### BOOT 键
+
+- 接 GPIO0（`BOOT_BTN`，按下拉低、内部上拉），`pollBootButton()` 每 10ms 轮询一次。
+- 只认**短按**：按住 ≥25ms（滤抖动）、松开时总时长 ≤900ms 算一次单击，另外 180ms 内不重复响应。
+  长按没有绑定动作，留给以后做配网/复位。
+- 单击行为：功能页 → 主页；已经在主页 → 什么都不做；屏幕黑着 → 只唤醒（避免「按一下却换到了看不见的页」）。
+- GPIO0 是 strapping 引脚，**开机瞬间**按住会进下载模式，这是硬件行为，程序里改不了；
+  运行期才把它当普通输入。
+
+## 媒体页
 
 ![播放界面](docs/media_face_aa_playing.png)
 
@@ -67,6 +147,9 @@ docs/                   # 预览图与巡检资料
 > 用于在没有硬件时核对布局与抗锯齿效果。
 
 ### 布局（圆心 233,233，常量都在 `src/media_face.cpp` 顶部）
+
+> 进媒体页的瞬间由 `enterApp(APP_MEDIA)` 起蓝牙（首次 `begin()`、之后 `resume()`），
+> 页面第一帧就是「等待 iPhone 连接」，不需要额外的加载态。
 
 | 内容 | 位置 | 字体 |
 |---|---|---|
@@ -102,14 +185,15 @@ docs/                   # 预览图与巡检资料
      因为 alpha 混合必须直接读写像素，走不了 Arduino_GFX 的 API。`_surf.fb` 只在
      **canvas rotation == 0** 时有效（帧缓冲才是连续 RGB565），`MediaFace::begin()` 里做了判断。
 
-2. **几何 = 覆盖率抗锯齿**（`src/media_face.cpp`，全部用同一个 `cjkBlendPixel()` 混合）
+2. **几何 = 覆盖率抗锯齿**（`src/ui_draw.h`，全部用同一个 `cjkBlendPixel()` 混合；主页和媒体页共用）
    - `coverage(d)`：把「到边缘的距离」映射成 0–16 的 1/16 覆盖率，`d>=0.5` 直接覆盖、`d<=-0.5` 跳过。
    - `fillCircleAA` / `strokeCircleAA`：圆形按半径距离算覆盖率；细环用 `width=1.0`。
    - `fillTriangleAA`：三条有向边的距离取最小值（`edgeDist`），对角线自然获得抗锯齿。
-   - `paintRingRect` + `ringSpanC`：**按行先算环带 x 区间**（外圈 `xo`、内圈 `xi`，
-     `xi==0` 时整行只画一次避免中心像素重复混合），只遍历环带内约 8.6k 像素，不是整圆 bbox 21 万像素；
-     进度弧的弧尖按「弧长像素」算覆盖率（`coverage(dist * (deg - ang) * DEG2RAD)`），
-     所以不再按 `atan2f` 硬切角度，弧尖走动是亚像素平滑的。
+   - `fillRect` / `drawCentered` / `drawNoteIcon`：铺底色、居中一行字、音符图标（主页媒体图标与媒体页空状态同一份）。
+   - `paintRingRect` + `ringSpanC`（在 `media_face.cpp`，进度环专用）：**按行先算环带 x 区间**
+     （外圈 `xo`、内圈 `xi`，`xi==0` 时整行只画一次避免中心像素重复混合），只遍历环带内约 8.6k 像素，
+     不是整圆 bbox 21 万像素；进度弧的弧尖按「弧长像素」算覆盖率
+     （`coverage(dist * (deg - ang) * DEG2RAD)`），所以不再按 `atan2f` 硬切角度，弧尖走动是亚像素平滑的。
    - 增量刷新时只给 `paintRingRect` 一个包围盒（`wedgeBBox` 由脏角度算出来），帧内成本约几百像素。
    - 帧成本：整帧填充 + 环 ~8.6k px + 圆形/三角形 ~25k px + 文字 ~6k px，只在换歌等时机做一次。
 
@@ -140,10 +224,23 @@ python tools/preview_face.py --title 想你的夜 --artist 周杰伦 --progress 
 产出的 `media_face_aa_playing.png` / `_pairing.png` / `_idle.png` 对应播放中、配对、空闲三个状态。
 脚本里的布局常量和 `media_face.cpp` 是两份拷贝，改布局时两边都要同步（否则预览会骗人）。
 
+主页用另一支脚本（纯标准库，机器上没装 numpy / Pillow 也能跑，PNG 是手写的）：
+
+```bash
+python tools/preview_home.py                    # 输出到 .screenshots/media_home.png
+python tools/preview_home.py --out docs         # README 里的主页图
+python tools/preview_home.py --name home_draft  # 换一个输出文件名，方便对比两版布局
+```
+
+它里面的常量和 `home_face.cpp` 同样是两份拷贝（`STATUS_Y` / `TILE_Y` / `TILE_R` /
+`NAME_Y` / `DESC_Y` / `HINT_Y` / 图标 scale），改主页布局时两边一起改。
+
 ## AMS（Apple Media Service）要点
 
 代码在 `src/ams_client.h/.cpp`，和 Moddable / MusicStation 的做法一致：
 
+- **生命周期**：`begin()` / `suspend()` / `resume()` 三个入口，只在进媒体页时才拉起蓝牙
+  （详见上面「蓝牙按需启动」）。`suspend()` 之后 `loop()` 直接返回，AMS 状态机完全停转。
 - **角色是「外设 + GATT Client」两头**：ESP32 先作 BLE 外设广播，并在广播数据里塞
   128-bit **Service Solicitation**（`ESP_BLE_AD_TYPE_128SOL_SRV_UUID` + AMS UUID），iPhone 才会
   把它识别成媒体遥控器并**主动发起连接和配对**；加密完成后，ESP32 再以 GATT Client 身份在
@@ -196,8 +293,15 @@ python tools/preview_face.py --title 想你的夜 --artist 周杰伦 --progress 
 - 亮度固定 170，呼吸感/对比度还没调；面板支持 `gfx->setContrast(CO5300_LowContrast~HighContrast)`
   （WCE 寄存器，提升对比度，深色背景上文字更利），需要时在 `initDisplay()` 里加一行。
 - 息屏只关亮度（`setBrightness(0)`），没有进 sleep；后续可接 AXP2101 降功耗 + 抬腕/触摸唤醒。
+- 主页目前只有「媒体」一个功能，一排多个图标的横向布局已经写好（`APPS[]` + `TILE_GAP`），
+  加第二个功能不用重排版面；主页暂时不显示时间（现在固件里没有 RTC/NTP 数据源，
+  以前表盘用的 WiFi 校时流程已经不在 `main.cpp` 里了）。
+- BOOT 长按还没有绑定动作（例如进配网 / 恢复出厂），`pollBootButton()` 里 `held > 900` 的分支就是留的钩子。
+- 回主页只做「停广播 + 断开」，BLE 协议栈仍保持初始化（省 RAM 的角度看不是最省的，但比反复
+  `deinit()/init()` 稳）。真要彻底关射频，在 `AmsClient::suspend()` 里加 `esp_bt_controller_disable()`，
+  然后重点回归绑定恢复与重连流程。
 - 旧表盘（`clock_face.cpp`）没有接抗锯齿，也没有接入 `main.cpp`；如果以后要切表盘，
-  直接复用 `media_face.cpp` 里的 AA 几何函数 + `CjkSurface`。
+  直接复用 `ui_draw.h` 的 AA 几何 + `CjkSurface`。
 
 ## 工具链备注（踩过的坑）
 
@@ -206,7 +310,7 @@ python tools/preview_face.py --title 想你的夜 --artist 周杰伦 --progress 
 - **Arduino_GFX 必须锁 1.6.0**：1.6.1 起 `Arduino_ESP32SPI.h` 开始 include `esp32-hal-periman.h`，那是 Arduino core 3.x 才有的头文件，在 2.0.17 上必然报 `No such file or directory`。
 - 若想用官方验证的 Arduino core 3.3.10 一系，把 `platform` 换成 pioarduino 分支（`.../releases/download/55.03.313/platform-espressif32.zip`），`lib_deps` 改回 `^1.6.9`。
 - **core 2.0.17 没有 `MIN` / `MAX` 宏**（`Arduino.h` 里写明为避免和 C++ 冲突不定义 `min/max`），
-  需要时用 `media_face.cpp` 里的 `imin()/imax()`；`RAD_TO_DEG` / `DEG_TO_RAD` 是有的。
+  需要时用 `ui_draw.h` 里的 `ui::imin()/ui::imax()`；`RAD_TO_DEG` / `DEG_TO_RAD` 是有的。
 - `Arduino_Canvas` 的帧缓冲是 **RGB565**，`getFramebuffer()` 拿到的指针只在 rotation 0 时可当作
   连续的 `w*h` 数组直接写；canvas 的 `flush()` 用 `draw16bitRGBBitmap` 推屏，字节序由驱动处理。
 - 当前产物：Flash 约 **4.9MB / 6.4MB（app 分区）**，其中 2bpp 字体位图 3.53MB

@@ -86,7 +86,13 @@ struct MediaInfo
 class AmsClient
 {
 public:
+  // BLE 是按需启动的：开机停在主页时不碰蓝牙，进了媒体页才 begin()。
+  // 回主页时 suspend() 停广播 + 断开，再次进媒体页 resume() 重新广播。
   void begin();
+  void suspend();
+  void resume();
+  bool started() const;
+
   void loop();
 
   AmsLinkState linkState() const;
