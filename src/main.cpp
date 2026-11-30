@@ -34,7 +34,8 @@ static uint32_t lastTouchPollMs = 0;
 static bool screenOn = true;
 static bool pmuOk = false;
 static uint32_t lastPwrPollMs = 0;
-static uint32_t lastPwrEdgeMs = 0;
+static uint32_t lastPwrClickMs = 0;
+static bool pwrWaitSecond = false; // 已经数到第一击，正在等第二击
 
 // BOOT 按键
 static bool bootDown = false;
@@ -47,6 +48,11 @@ static uint32_t lastBootClickMs = 0;
 #define AXP2101_REG_IRQ_EN1 0x41    // bit0 PWRKEY 正边沿 / bit1 负边沿 / bit3 短按
 #define AXP2101_REG_IRQ_ST1 0x49    // 与 IRQ_EN1 对应的状态寄存器
 #define AXP2101_PKEY_EDGE_MASK 0x03 // 正 / 负边沿
+#define AXP2101_PKEY_DOWN_MASK 0x01 // 按下（正）边沿，单击只数这一个
+
+// PWR 键手势参数：双击息屏/亮屏，单击不响应，长按仍是 PMU 硬件关机
+#define PWR_DOUBLE_CLICK_MS 550 // 两击之间的最大间隔（含第一击按住的时间）
+#define PWR_CLICK_GUARD_MS 30   // 同一次按下被重复上报时的保护
 
 // ---- AXP2101 最小 I2C 访问 ----
 static bool pmuWriteReg(uint8_t reg, uint8_t val)
@@ -353,7 +359,9 @@ static void initPmu()
   pmuOk = true;
 }
 
-// PWR 键：一次单击会先后产生「按下」「松开」两个边沿，500ms 内只认第一次
+// PWR 键：双击切换息屏/亮屏。
+// 一次单击会先后产生「按下」「松开」两个边沿，这里只数「按下」边沿，所以一击算一次；
+// 单击什么都不做 —— AXP2101 的长按（约 6s）直接硬件关机，把「息屏」挪到双击就不会打架。
 static void pollPowerKey()
 {
   if (!pmuOk || millis() - lastPwrPollMs < 20)
@@ -367,9 +375,19 @@ static void pollPowerKey()
     return;
   pmuWriteReg(AXP2101_REG_IRQ_ST1, st); // 写 1 清中断
 
-  if (millis() - lastPwrEdgeMs < 500)
+  if (!(st & AXP2101_PKEY_DOWN_MASK))
+    return; // 松开边沿不计入手势
+
+  const uint32_t now = millis();
+  if (now - lastPwrClickMs < PWR_CLICK_GUARD_MS)
     return;
-  lastPwrEdgeMs = millis();
+
+  const bool second = pwrWaitSecond && (now - lastPwrClickMs <= PWR_DOUBLE_CLICK_MS);
+  lastPwrClickMs = now;
+  pwrWaitSecond = !second; // 第二击结算完就复位，下次重新从单击开始数
+
+  if (!second)
+    return; // 单击：不响应（防止和长按关机冲突）
 
   if (screenOn)
     screenSleep();
