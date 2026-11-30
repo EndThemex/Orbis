@@ -37,8 +37,9 @@ def rgb565(r, g, b):
     return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3)
 
 
-COL_BG = rgb565(0, 0, 0)          # 纯黑：AMOLED 不发光
-COL_INK = rgb565(28, 28, 34)       # 团块：原版黑墨 #0a0a0c 抬到「看着是黑、但轮廓看得见」
+COL_BG = rgb565(0, 0, 0)          # 纯黑：AMOLED 逐像素自发光，写 0 就是不发光
+COL_INK = rgb565(0, 0, 0)          # 团块也给 0 = 身体不发光，只剩眼睛在亮
+BODY_VISIBLE = COL_INK != COL_BG   # 想看轮廓就把它改成 rgb565(10, 10, 12)
 COL_EYE = rgb565(255, 255, 255)    # 眼睛：白
 COL_NOTIF = rgb565(0x24, 0x96, 0xe8)  # 原版量出来的蓝
 
@@ -307,7 +308,9 @@ def draw_eye(s, frame, w, h, lid, color, alpha=1.0):
             q = (u / hw) ** 2 + (v / hh) ** 2
             if q > 1.0:
                 continue
-            if py < 0 or py >= SCREEN_H or px < ROW_X0[py] or px > ROW_X1[py]:
+            if py < 0 or py >= SCREEN_H:
+                continue
+            if BODY_VISIBLE and (px < ROW_X0[py] or px > ROW_X1[py]):
                 continue
             dist = (1.0 - math.sqrt(q)) * rmin
             s.blend(px, py, color, coverage(dist * alpha if alpha < 1 else dist))
@@ -401,9 +404,12 @@ def dot_pulse(t, index):
     return clamp(k * 2)
 
 
+IDLE_YAW, IDLE_PITCH = 10.0, 12.0
+
+
 def pose_idle(profiles, rings, t):
-    p = base(profiles, base_face=True)
-    return p
+    # 球看不见了，待机就正对镜头一点（原版 28.49/28.62 是贴着球面右上）
+    return base(profiles, gaze=(IDLE_YAW, IDLE_PITCH, REST_GAZE[2]), base_face=True)
 
 
 def pose_wink(profiles, rings, t):
@@ -463,6 +469,17 @@ def pose_sleep(profiles, rings, t):
                 eye_alpha=0.0)
 
 
+def pose_look(profiles, rings, t):
+    """只有眼睛时，视线就是全部的表情：先右、再左、回来。"""
+    k = clamp(t / 2.2)
+    sn = math.sin(k * math.pi * 2)
+    return base(profiles,
+                gaze=(IDLE_YAW + sn * 42.0, IDLE_PITCH - 8.0 * math.sin(k * math.pi * 3),
+                      REST_GAZE[2]),
+                split=EYE_SPLIT + 2.0 * sn,
+                eyes=[(0.2, 0.44, 1.0)] * 2)
+
+
 TRI_ORBIT = 0.213
 
 
@@ -483,7 +500,7 @@ def pose_orbit(profiles, rings, t):
     arcs = [(rings[i], fade * clamp((t - i * 0.13) / 0.3)) for i in range(len(rings))]
     return base(profiles,
                 sil=sil,
-                gaze=(REST_GAZE[0] + math.sin(t * 6.5) * 65 * (1 - back),
+                gaze=(IDLE_YAW + math.sin(t * 6.5) * 24 * (1 - back),
                       -4 + back * 32, -13),
                 split=EYE_SPLIT,
                 eyes=[(0.18, 0.34 + back * 0.07, 1.0)] * 2,
@@ -493,6 +510,7 @@ def pose_orbit(profiles, rings, t):
 STATES = {
     # name: (时长, 进入形变时长, 是否被眨眼遮住, pose)
     "idle": (1e9, 0.45, False, pose_idle),
+    "look": (2.4, 0.45, False, pose_look),
     "wink": (1.3, 0.30, True, pose_wink),
     "wide": (1.4, 0.45, True, pose_wide),
     "thinking": (2.2, 0.35, True, pose_thinking),
@@ -586,15 +604,20 @@ def render_frame(s, state, t, profiles, rings):
 
     pose = STATES[state][3](profiles, rings, t)
     live = liveliness(t)
-    if pose["base_face"]:
-        yaw, pitch, roll = pose["gaze"]
-        gaze = (yaw + live["d_yaw"], pitch + live["d_pitch"], roll + live["d_roll"])
-        lid = live["lid"]
-        breath = live["breath"]
-    else:
-        gaze = pose["gaze"]
-        lid = 1.0
-        breath = 1.0
+    yaw = pose["gaze"][0] + live["d_yaw"]
+    pitch = pose["gaze"][1] + live["d_pitch"]
+    roll = pose["gaze"][2] + live["d_roll"]
+    # 安全半径：视线甩太狠时整张脸等比收回，否则眼睛会被屏幕边缘切出白边
+    for _ in range(2):
+        fr = eye_frames((yaw, pitch, roll), pose["split"])
+        rmax = max(math.hypot(f["x"], f["y"]) for f in fr)
+        if rmax <= 0.62:
+            break
+        kk = 0.62 / rmax
+        yaw *= kk
+        pitch *= kk
+    gaze = (yaw, pitch, roll)
+    lid = live["lid"]
 
     scale = BODY_R
     sil = pose["sil"]
@@ -605,7 +628,8 @@ def render_frame(s, state, t, profiles, rings):
         for seed, op in pose["arcs"]:
             draw_arc(s, seed, t, op, front=False)
 
-    fill_polygon(s, pts, COL_INK)
+    if BODY_VISIBLE:
+        fill_polygon(s, pts, COL_INK)
 
     if pose["arcs"]:
         for seed, op in pose["arcs"]:
@@ -694,9 +718,8 @@ def downsample(fb, factor=2):
     return out, w
 
 
-VIEWS = [("idle", 1.0), ("thinking", 1.3), ("wink", 0.8),
-         ("wide", 0.8), ("notify", 0.9), ("egg", 0.8),
-         ("hexagon", 0.8), ("sleep", 0.45), ("orbit", 1.2)]
+VIEWS = [("idle", 1.0), ("look", 0.9), ("wink", 0.8),
+         ("wide", 0.8), ("notify", 0.9), ("orbit", 1.2)]
 
 
 def main():
@@ -722,8 +745,9 @@ def main():
     # 九宫格总览：每格 233px（2x 降采样），带 2px 间隔
     cell, gap = SCREEN_W // 2, 2
     cols = 3
+    rows = (len(VIEWS) + cols - 1) // cols
     W = cols * cell + (cols + 1) * gap
-    H = 3 * cell + 4 * gap
+    H = rows * cell + (rows + 1) * gap
     sheet = [rgb565(24, 28, 34)] * (W * H)
     for idx, (state, t) in enumerate(VIEWS):
         s = Surface()

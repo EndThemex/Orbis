@@ -27,8 +27,19 @@ static const float NOTIF_K = 0.82f;
 static const int SUB = 4;
 
 // ---------------- 配色 ----------------
+// AMOLED 是逐像素自发光：写 0 就是三个子像素全灭，物理上不发光也不耗电，
+// 不需要任何开关。所以背景直接给 0，让整块圆屏在暗处彻底消失。
 static const uint16_t COL_BG = UI_RGB565(0, 0, 0);
-static const uint16_t COL_INK = UI_RGB565(28, 28, 34);         // 团块：看着是黑，轮廓还看得见
+
+// 团块的颜色。**给 0 = 身体不发光**：屏幕上看不到轮廓，只有眼睛和装饰在亮，
+// 这就是「纯黑脸」的效果（也是最省电的）。想重新看见轮廓（蛋形、六边形、
+// 思考的三个点、休眠小球都靠轮廓表达），把它改成 UI_RGB565(10, 10, 12)
+// 即可 —— 本文件里所有轮廓渲染都按这个常量自动开关。
+static const uint16_t COL_INK = UI_RGB565(0, 0, 0);
+
+// 身体是不是「看得见」。看不见时：不画轮廓、不拿轮廓裁眼睛、
+// 也不轮换那些只靠轮廓表达的状态。
+static const bool BODY_VISIBLE = (COL_INK != COL_BG);
 static const uint16_t COL_EYE = UI_RGB565(255, 255, 255);
 static const uint16_t COL_NOTIF = UI_RGB565(0x24, 0x96, 0xe8); // 原版量出来的蓝
 
@@ -54,8 +65,12 @@ static const float NOTIF_MARGIN = 0.054f;
 static const float TAU = 6.28318531f;
 static const float DEG = 0.01745329f;
 
-// 帧节流：整屏铺满时一帧要搬 434KB，30fps 是这块屏的实际上限
+// 帧节流：整屏一帧要搬 434KB，30fps 是这块屏的实际上限
 static const uint32_t FRAME_MS = 33;
+
+// 眼睛中心离屏幕圆心最远多少（单位：球半径）。超过就整张脸等比往回收，
+// 否则快速甩视线时眼睛会被屏幕边缘切出一道白边，看着像坏了。
+static const float EYE_SAFE_R = 0.62f;
 
 // 局部推屏的暂存尺寸（PSRAM）：眼睛那一块最大约 200x200，留点余量
 static const int16_t STAGE_W = 340;
@@ -185,6 +200,44 @@ static float blinkLid(float t)
 // 姿势：每个状态一个纯函数 pose(t)
 // ============================================================
 
+// 头朝向 → 三个正交轴：f 指向前方（朝观众），right 向右，down 向下。
+// 旋转顺序和原版 face.ts 的 eyePoses() 完全一致：yaw 绕 f/right，pitch 绕 down/f，
+// roll 绕 right/down。眼睛的透视（外侧那只更窄更小）就是从这三根轴里算出来的。
+static void spinAxes(float a[3], float b[3], float angle)
+{
+  const float c = cosf(angle), s = sinf(angle);
+  const float na[3] = {a[0] * c + b[0] * s, a[1] * c + b[1] * s, a[2] * c + b[2] * s};
+  const float nb[3] = {b[0] * c - a[0] * s, b[1] * c - a[1] * s, b[2] * c - a[2] * s};
+  for (int i = 0; i < 3; i++)
+  {
+    a[i] = na[i];
+    b[i] = nb[i];
+  }
+}
+
+static void headBasis(float yawDeg, float pitchDeg, float rollDeg, float f[3], float right[3],
+                      float down[3])
+{
+  f[0] = 0; f[1] = 0; f[2] = 1;
+  right[0] = 1; right[1] = 0; right[2] = 0;
+  down[0] = 0; down[1] = 1; down[2] = 0;
+  spinAxes(f, right, yawDeg * DEG);
+  spinAxes(down, f, pitchDeg * DEG);
+  spinAxes(right, down, rollDeg * DEG);
+}
+
+// 一只眼睛的中心在屏幕上离圆心多远（0 = 正中，1 = 球轮廓上）
+static float eyeRadius(float yaw, float pitch, float roll, float split, float side)
+{
+  float f[3], right[3], down[3];
+  headBasis(yaw, pitch, roll, f, right, down);
+  const float a = split * side * DEG;
+  const float ca = cosf(a), sa = sinf(a);
+  const float x = f[0] * ca + right[0] * sa;
+  const float y = f[1] * ca + right[1] * sa;
+  return sqrtf(x * x + y * y);
+}
+
 static void setCircle(BloubPose &p, float r, float cx = 0.0f, float cy = 0.0f)
 {
   for (int i = 0; i < BLOUB_SAMPLES; i++)
@@ -223,10 +276,17 @@ static void setBase(BloubPose &p)
     p.arcAlpha[i] = 0.0f;
 }
 
+// 待机的眼睛位置。原版量出来是 yaw 28.49 / pitch 28.62（贴着球面右上），
+// 那是为了让眼睛落在球体上；现在球看不见了，正对着镜头更像个表盘。
+static const float IDLE_YAW = 10.0f;
+static const float IDLE_PITCH = 12.0f;
+
 static void poseIdle(BloubPose &p, float t)
 {
   (void)t;
   setBase(p);
+  p.yaw = IDLE_YAW;
+  p.pitch = IDLE_PITCH;
 }
 
 static void poseWink(BloubPose &p, float t)
@@ -337,6 +397,19 @@ static void poseSleep(BloubPose &p, float t)
   p.eyeAlpha = 0.0f;
 }
 
+// 张望：身体看不见的时候，眼睛就是全部的表情，所以给一个「左右看一圈」的状态
+static void poseLook(BloubPose &p, float t)
+{
+  setBase(p);
+  const float k = clampf(t / 2.2f);
+  const float s = sinf(k * PI * 2.0f);          // 先右、再左、回来
+  p.yaw = IDLE_YAW + s * 42.0f;
+  p.pitch = IDLE_PITCH - 8.0f * sinf(k * PI * 3.0f);
+  p.split = EYE_SPLIT + 2.0f * s;
+  p.eyes[0].w = p.eyes[1].w = 0.2f;
+  p.eyes[0].h = p.eyes[1].h = 0.44f;
+}
+
 // 三角形不绕自己转：中心绕原点画半径 0.213 的圆 —— 所以看着像「翻」不像「转」
 static const float TRI_ORBIT = 0.213f;
 
@@ -355,7 +428,8 @@ static void poseOrbit(BloubPose &p, float t)
   p.cy *= (1.0f - back);
 
   // 眼睛绕球面跑，比轮廓快约 3 倍
-  p.yaw = REST_YAW + sinf(t * 6.5f) * 65.0f * (1.0f - back);
+  // 眼睛跟着转圈的幅度收小了：球看不见之后，±65 度会把眼睛甩成一条贴边的白缝
+  p.yaw = IDLE_YAW + sinf(t * 6.5f) * 24.0f * (1.0f - back);
   p.pitch = -4.0f + back * 32.0f;
   p.roll = -13.0f;
   p.eyes[0].w = p.eyes[1].w = 0.18f;
@@ -371,18 +445,20 @@ struct Reaction
 {
   float duration, morph;
   bool blinkIn;             // 形变被一个眨眼盖住（原版的行为）
+  bool needsBody;           // 只靠轮廓表达的状态：身体不发光时跳过
   void (*fn)(BloubPose &, float);
 };
 
 static const Reaction REACTIONS[] = {
-    {1.3f, 0.30f, true, poseWink},
-    {1.4f, 0.45f, true, poseWide},
-    {2.2f, 0.35f, true, poseThinking},
-    {1.8f, 0.45f, true, poseNotify},
-    {1.5f, 0.35f, true, poseEgg},
-    {1.3f, 0.35f, true, poseHexagon},
-    {2.2f, 0.45f, false, poseSleep},
-    {3.4f, 0.55f, false, poseOrbit},
+    {1.3f, 0.30f, true, false, poseWink},
+    {1.4f, 0.45f, true, false, poseWide},
+    {2.4f, 0.45f, false, false, poseLook},
+    {1.8f, 0.45f, true, false, poseNotify},
+    {3.4f, 0.55f, false, false, poseOrbit},
+    {2.2f, 0.35f, true, true, poseThinking},
+    {1.5f, 0.35f, true, true, poseEgg},
+    {1.3f, 0.35f, true, true, poseHexagon},
+    {2.2f, 0.45f, false, true, poseSleep},
 };
 static const uint8_t REACTION_COUNT = sizeof(REACTIONS) / sizeof(REACTIONS[0]);
 
@@ -489,7 +565,13 @@ bool BloubFace::onTouch(int16_t x, int16_t y)
   const float now = millis() / 1000.0f;
   const float t = now - _t0;
 
-  _reaction = (_reaction == 0xFF) ? 0 : (uint8_t)((_reaction + 1) % REACTION_COUNT);
+  // 身体不发光时，跳过那些「只有轮廓」的反应（换过去只会看到一片黑）
+  for (int guard = 0; guard < REACTION_COUNT; guard++)
+  {
+    _reaction = (uint8_t)((_reaction + 1) % REACTION_COUNT);
+    if (BODY_VISIBLE || !REACTIONS[_reaction].needsBody)
+      break;
+  }
   _reacting = true;
   _reactT0 = t;
 
@@ -565,6 +647,18 @@ void BloubFace::applyLiveliness(BloubPose &p, float t) const
   p.yaw += loopNoise(t, 11.3f, 0.4f) * 5.5f + loopNoise(t, 3.7f, 2.1f) * 1.6f;
   p.pitch += loopNoise(t, 9.1f, 1.3f) * 4.2f + loopNoise(t, 4.3f, 0.7f) * 1.3f;
   p.roll += loopNoise(t, 13.7f, 3.2f) * 2.2f;
+
+  // 收进安全半径：迭代两次就够（半径对角度是非线性的，但一次就接近了）
+  for (int it = 0; it < 2; it++)
+  {
+    const float r = fmaxf(eyeRadius(p.yaw, p.pitch, p.roll, p.split, -1.0f),
+                          eyeRadius(p.yaw, p.pitch, p.roll, p.split, 1.0f));
+    if (r <= EYE_SAFE_R)
+      break;
+    const float k = EYE_SAFE_R / r;
+    p.yaw *= k;
+    p.pitch *= k;
+  }
 }
 
 // 64 个半径 → 屏幕上的闭合多边形。
@@ -804,7 +898,7 @@ void BloubFace::drawEye(const float frame[6], float w, float h, float lid, float
     const int rowA = _rowX0[py], rowB = _rowX1[py];
     for (int px = x0; px <= x1; px++)
     {
-      if (px < rowA || px > rowB)   // 轮廓裁剪：身体缩小后眼睛自动被剪掉
+      if (BODY_VISIBLE && (px < rowA || px > rowB))   // 轮廓裁剪（身体看不见时不做）
         continue;
       const float pxc = px + 0.5f - ex;
       const float u = (dx * pxc - cx * dy) / det;
@@ -989,7 +1083,9 @@ void BloubFace::renderFrame(bool full)
 
   // 整屏铺满的球（待机 / 眨眼 / 瞪眼 / 通知）身体不动，只重画眼睛那一小块；
   // 其余状态（蛋形、六边形、三个点、小圆、三角 + 轨道）身体在变，整屏重画
-  const bool wholeScreen = full || hasArcs || !isFullBall(p);
+  // 身体不发光时没有「轮廓」要维护：整屏只在进入页面 / 唤醒时清一次，
+  // 之后每帧只要把上一帧的眼睛（和轨道环）用黑擦掉、再画新的
+  const bool wholeScreen = full || (BODY_VISIBLE && (hasArcs || !isFullBall(p)));
 
   _dirty = {0, 0, -1, -1};
 
@@ -999,8 +1095,11 @@ void BloubFace::renderFrame(bool full)
       ui::fillRect(_surf, 0, 0, SCREEN_W, SCREEN_H, COL_BG);
     else
       _gfx->fillScreen(COL_BG);
-    buildSilhouette(p);
-    fillSilhouette(COL_INK);
+    if (BODY_VISIBLE)
+    {
+      buildSilhouette(p);
+      fillSilhouette(COL_INK);
+    }
   }
   else if (_lastDirty.x1 >= _lastDirty.x0)
   {
@@ -1037,43 +1136,17 @@ void BloubFace::renderFrame(bool full)
   if (p.eyeAlpha > 0.02f)
   {
     // 球面朝向 → 两只眼睛的切平面（外侧那只更窄更小，透视是算出来的）
-    const float yaw = p.yaw * DEG, pitch = p.pitch * DEG, roll = p.roll * DEG;
-    float f[3] = {0, 0, 1}, right[3] = {1, 0, 0}, down[3] = {0, 1, 0};
-    float c = cosf(yaw), s = sinf(yaw);
-    float nf[3] = {f[0] * c + right[0] * s, f[1] * c + right[1] * s, f[2] * c + right[2] * s};
-    float nr[3] = {right[0] * c - f[0] * s, right[1] * c - f[1] * s, right[2] * c - f[2] * s};
-    for (int i = 0; i < 3; i++)
-    {
-      f[i] = nf[i];
-      right[i] = nr[i];
-    }
-    c = cosf(pitch);
-    s = sinf(pitch);
-    float nd[3] = {down[0] * c + f[0] * s, down[1] * c + f[1] * s, down[2] * c + f[2] * s};
-    f[0] = f[0] * c - down[0] * s;
-    f[1] = f[1] * c - down[1] * s;
-    f[2] = f[2] * c - down[2] * s;
-    for (int i = 0; i < 3; i++)
-      down[i] = nd[i];
-    c = cosf(roll);
-    s = sinf(roll);
-    float nrr[3] = {right[0] * c + down[0] * s, right[1] * c + down[1] * s,
-                    right[2] * c + down[2] * s};
-    for (int i = 0; i < 3; i++)
-    {
-      down[i] = down[i] * c - right[i] * s;
-      right[i] = nrr[i];
-    }
-
+    float f[3], right[3], down[3];
+    headBasis(p.yaw, p.pitch, p.roll, f, right, down);
     for (int e = 0; e < 2; e++)
     {
       const float side = (e == 0) ? -1.0f : 1.0f;
       const float a = p.split * side * DEG;
       const float ca = cosf(a), sa = sinf(a);
-      float ef[3] = {f[0] * ca + right[0] * sa, f[1] * ca + right[1] * sa,
-                     f[2] * ca + right[2] * sa};
-      float er[3] = {right[0] * ca - f[0] * sa, right[1] * ca - f[1] * sa,
-                     right[2] * ca - f[2] * sa};
+      const float ef[3] = {f[0] * ca + right[0] * sa, f[1] * ca + right[1] * sa,
+                           f[2] * ca + right[2] * sa};
+      const float er[3] = {right[0] * ca - f[0] * sa, right[1] * ca - f[1] * sa,
+                           right[2] * ca - f[2] * sa};
       const float frame[6] = {ef[0], ef[1], er[0], er[1], down[0], down[1]};
       drawEye(frame, p.eyes[e].w, p.eyes[e].h, p.eyes[e].open, p.eyeAlpha);
     }
