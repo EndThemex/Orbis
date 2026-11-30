@@ -36,6 +36,7 @@ static const uint16_t COL_DIMMER = UI_RGB565(104, 116, 136);
 enum TileIcon : uint8_t
 {
   ICON_NOTE,
+  ICON_BLOB,
 };
 
 struct HomeTile
@@ -50,6 +51,7 @@ struct HomeTile
 static const HomeTile APPS[] =
 {
   {APP_MEDIA, "媒体", "音乐播放控制", ICON_NOTE, 17},
+  {APP_BLOUB, "Bloub", "会眨眼的小墨点", ICON_BLOB, 30},
 };
 
 static const int16_t APP_COUNT = (int16_t)(sizeof(APPS) / sizeof(APPS[0]));
@@ -65,6 +67,19 @@ static void drawTileIcon(const CjkSurface &s, const HomeTile &tile, int16_t cx, 
 {
   switch (tile.icon)
   {
+  case ICON_BLOB:
+  {
+    // 小墨点：浅色团块 + 两只竖瞳（用底色挖出来，和页面里「眼睛是洞」同一个意思）
+    const int16_t r = tile.iconScale;
+    ui::fillCircleAA(s, cx, cy, r, COL_TEXT);
+    const int16_t er = r / 6;
+    const int16_t ex = r / 3, ey = r / 3;
+    ui::fillCircleAA(s, cx - ex, cy - ey, er, COL_TILE);
+    ui::fillCircleAA(s, cx - ex, cy - ey + er + 1, er, COL_TILE);
+    ui::fillCircleAA(s, cx + ex, cy - ey, er, COL_TILE);
+    ui::fillCircleAA(s, cx + ex, cy - ey + er + 1, er, COL_TILE);
+    break;
+  }
   case ICON_NOTE:
   default:
     // 音符墨迹重心偏左（符头在左、旗在右），右移半个 scale 做视觉居中

@@ -5,6 +5,7 @@
 
 #include "ams_client.h"
 #include "apps.h"
+#include "bloub_face.h"
 #include "board_pins.h"
 #include "config.h"
 #include "home_face.h"
@@ -18,6 +19,7 @@ static Arduino_CO5300 *gfx = nullptr;
 static AmsClient ams;
 static HomeFace home;
 static MediaFace media;
+static BloubFace bloub;
 
 // 当前显示的功能页；APP_NONE 只用于「还没进过任何页面」的初始状态
 static AppId currentApp = APP_NONE;
@@ -109,6 +111,9 @@ static void invalidateActive()
   case APP_MEDIA:
     media.invalidate();
     break;
+  case APP_BLOUB:
+    bloub.invalidate();
+    break;
   case APP_HOME:
   default:
     home.invalidate();
@@ -122,6 +127,9 @@ static void tickActive()
   {
   case APP_MEDIA:
     media.tick();
+    break;
+  case APP_BLOUB:
+    bloub.tick();
     break;
   case APP_HOME:
   default:
@@ -250,6 +258,12 @@ static void pollTouch()
         Serial.printf("[TOUCH] down (%d,%d) pts=%u -> app %d\n", x[0], y[0], points, (int)hit);
         enterApp(hit);
       }
+      else if (currentApp == APP_BLOUB)
+      {
+        // 圆屏上点哪儿都算戳它一下，不必命中具体按钮
+        bloub.onTouch(x[0], y[0]);
+        Serial.printf("[TOUCH] down (%d,%d) pts=%u -> poke\n", x[0], y[0], points);
+      }
       else
       {
         const bool hit = media.onTouch(x[0], y[0]);
@@ -374,6 +388,7 @@ void setup()
 
   home.begin(gfx, canvas);
   media.begin(gfx, canvas, &ams);
+  bloub.begin(gfx, canvas);
   initTouch();
   initPmu();
   initBootButton();

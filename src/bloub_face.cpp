@@ -1,0 +1,1148 @@
+#include "bloub_face.h"
+
+#include <Arduino.h>
+#include <math.h>
+
+#include "board_pins.h"
+#include "ui_draw.h"
+
+// ============================================================
+// bloub 的渲染与动画
+//
+// 数据（轮廓 / 轨道环）在 bloub_data.h，是原版从参考视频里一帧帧量出来的；
+// tools/preview_bloub.py 是同一套算法的离线参考实现，改这里之后跑一下预览。
+//
+// 每帧只做三件事：算一个姿势 → 画 → 推脏矩形。姿势是时间的纯函数，
+// 所以「戳一下换状态」只是换了个函数，不需要任何回滚逻辑。
+// ============================================================
+
+// ---------------- 几何 ----------------
+// 球半径 = 屏幕半径：团块占满整屏，屏幕边缘就是轮廓边缘
+static const float BODY_R = 233.0f;
+// 轨道环单独一个参考半径：跟着 233 会整个甩出屏幕
+static const float ARC_R = 148.0f;
+// 通知点往里收，否则 1.003 倍半径正好落在屏幕外
+static const float NOTIF_K = 0.82f;
+// 每条扫描线 4 个子采样 → 纵向 4 级覆盖率
+static const int SUB = 4;
+
+// ---------------- 配色 ----------------
+static const uint16_t COL_BG = UI_RGB565(0, 0, 0);
+static const uint16_t COL_INK = UI_RGB565(28, 28, 34);         // 团块：看着是黑，轮廓还看得见
+static const uint16_t COL_EYE = UI_RGB565(255, 255, 255);
+static const uint16_t COL_NOTIF = UI_RGB565(0x24, 0x96, 0xe8); // 原版量出来的蓝
+
+// ---------------- 脸（face.ts，全是测量值）----------------
+static const float EYE_SPLIT = 15.46f;
+static const float EYE_W = 0.186f;
+static const float EYE_H = 0.412f;
+static const float REST_YAW = 28.49f;
+static const float REST_PITCH = 28.62f;
+static const float REST_ROLL = -13.0f;
+
+// ---------------- 装饰（decor.ts）----------------
+static const float DOT_X[3] = {-0.557f, -0.013f, 0.532f};
+static const float DOT_R = 0.165f;
+static const float DOT_PEAK = 1.25f;
+
+static const float NOTIF_ANGLE = -42.0f;
+static const float NOTIF_DIST = 1.003f;
+static const float NOTIF_R = 0.15f;
+static const float NOTIF_POP = 1.14f;
+static const float NOTIF_MARGIN = 0.054f;
+
+static const float TAU = 6.28318531f;
+static const float DEG = 0.01745329f;
+
+// 帧节流：整屏铺满时一帧要搬 434KB，30fps 是这块屏的实际上限
+static const uint32_t FRAME_MS = 33;
+
+// 局部推屏的暂存尺寸（PSRAM）：眼睛那一块最大约 200x200，留点余量
+static const int16_t STAGE_W = 340;
+static const int16_t STAGE_H = 300;
+
+// ============================================================
+// 小工具
+// ============================================================
+
+static inline float clampf(float v, float lo = 0.0f, float hi = 1.0f)
+{
+  return v < lo ? lo : (v > hi ? hi : v);
+}
+
+// 原版量出来的过渡曲线：指数 ease-out，身体从不过冲
+static inline float easeOutQuint(float t)
+{
+  const float u = 1.0f - t;
+  return 1.0f - u * u * u * u * u;
+}
+
+static inline float easeOutCubic(float t)
+{
+  const float u = 1.0f - t;
+  return 1.0f - u * u * u;
+}
+
+static inline float easeInOutCubic(float t)
+{
+  return t < 0.5f ? 4.0f * t * t * t : 1.0f - powf(-2.0f * t + 2.0f, 3.0f) * 0.5f;
+}
+
+// 周期噪声：几条正弦叠起来，用在视线漂移上（原版 loopNoise）
+static inline float loopNoise(float t, float period, float seed)
+{
+  const float p = (t / period) * TAU;
+  return 0.55f * sinf(p + seed) + 0.3f * sinf(2.0f * p + seed * 1.7f + 1.1f) +
+         0.15f * sinf(3.0f * p + seed * 2.3f + 2.4f);
+}
+
+static inline uint8_t covOf(float d)
+{
+  if (d <= -0.5f)
+    return 0;
+  if (d >= 0.5f)
+    return 16;
+  return (uint8_t)((d + 0.5f) * 16.0f + 0.5f);
+}
+
+// 轨道环的颜色：固定亮度转一圈色相（原版 wheel()）
+static uint16_t hsl565(float hue, float s = 0.55f, float l = 0.62f)
+{
+  float h = fmodf(hue, 360.0f);
+  if (h < 0)
+    h += 360.0f;
+  const float c = (1.0f - fabsf(2.0f * l - 1.0f)) * s;
+  const float x = c * (1.0f - fabsf(fmodf(h / 60.0f, 2.0f) - 1.0f));
+  const float m = l - c * 0.5f;
+  float r = 0, g = 0, b = 0;
+  if (h < 60)
+  {
+    r = c;
+    g = x;
+  }
+  else if (h < 120)
+  {
+    r = x;
+    g = c;
+  }
+  else if (h < 180)
+  {
+    g = c;
+    b = x;
+  }
+  else if (h < 240)
+  {
+    g = x;
+    b = c;
+  }
+  else if (h < 300)
+  {
+    r = x;
+    b = c;
+  }
+  else
+  {
+    r = c;
+    b = x;
+  }
+  return UI_RGB565((uint8_t)((r + m) * 255.0f), (uint8_t)((g + m) * 255.0f),
+                   (uint8_t)((b + m) * 255.0f));
+}
+
+// ---------------- 眨眼 ----------------
+// 原版是拿固定种子提前抽好的时间表：1.9~4.6s 一次，偶尔补一个双眨眼。
+// 这里把「间隔」固化成表，用累计和重放同一张表 —— 确定性、无运行期状态。
+static const float BLINK_GAPS[24] = {
+    2.4f, 3.7f, 1.9f, 4.6f, 2.9f, 3.1f, 4.2f, 2.2f, 3.8f, 2.6f, 4.4f, 3.3f,
+    2.0f, 3.5f, 4.1f, 2.8f, 3.9f, 2.3f, 4.5f, 3.0f, 2.7f, 4.0f, 3.6f, 2.1f};
+static const float BLINK_DUR = 0.18f;
+
+static float blinkLid(float t)
+{
+  float acc = 1.4f;
+  for (int i = 0; i < 400; i++)
+  {
+    if (t < acc)
+      break;
+    float k = (t - acc) / BLINK_DUR;
+    if (k <= 1.0f)
+      return k < 0.45f ? 1.0f - k / 0.45f : (k - 0.45f) / 0.55f;  // 闭得快、睁得慢
+    acc += BLINK_GAPS[i % 24];
+    if (i % 5 == 3)   // 双眨眼：紧跟着再来一下
+    {
+      if (t < acc)
+        break;
+      k = (t - acc) / BLINK_DUR;
+      if (k <= 1.0f)
+        return k < 0.45f ? 1.0f - k / 0.45f : (k - 0.45f) / 0.55f;
+      acc += 0.24f;
+    }
+  }
+  return 1.0f;
+}
+
+// ============================================================
+// 姿势：每个状态一个纯函数 pose(t)
+// ============================================================
+
+static void setCircle(BloubPose &p, float r, float cx = 0.0f, float cy = 0.0f)
+{
+  for (int i = 0; i < BLOUB_SAMPLES; i++)
+    p.radii[i] = r;
+  p.rot = 0.0f;
+  p.cx = cx;
+  p.cy = cy;
+}
+
+static void setProfile(BloubPose &p, const float *src, float rot = 0.0f, float cx = 0.0f,
+                       float cy = 0.0f)
+{
+  for (int i = 0; i < BLOUB_SAMPLES; i++)
+    p.radii[i] = src[i];
+  p.rot = rot;
+  p.cx = cx;
+  p.cy = cy;
+}
+
+// 中性姿势：正圆的球，静止的脸
+static void setBase(BloubPose &p)
+{
+  setCircle(p, 1.0f);
+  p.yaw = REST_YAW;
+  p.pitch = REST_PITCH;
+  p.roll = REST_ROLL;
+  p.split = EYE_SPLIT;
+  p.eyes[0].w = p.eyes[1].w = EYE_W;
+  p.eyes[0].h = p.eyes[1].h = EYE_H;
+  p.eyes[0].open = p.eyes[1].open = 1.0f;
+  p.eyeAlpha = 1.0f;
+  p.dotCount = 0;
+  p.hasNotif = false;
+  p.nx = p.ny = p.nr = p.notch = 0.0f;
+  for (int i = 0; i < 6; i++)
+    p.arcAlpha[i] = 0.0f;
+}
+
+static void poseIdle(BloubPose &p, float t)
+{
+  (void)t;
+  setBase(p);
+}
+
+static void poseWink(BloubPose &p, float t)
+{
+  (void)t;
+  setBase(p);
+  p.yaw = -5.37f;
+  p.pitch = 4.55f;
+  p.roll = 6.7f;
+  p.split = 16.25f;
+  // 闭着的眼不是「睁着的眼压扁」，是一条比睁眼更宽的横杠（量得 0.447 对 0.236）
+  p.eyes[0].w = 0.236f;
+  p.eyes[0].h = 0.464f;
+  p.eyes[1].w = 0.447f;
+  p.eyes[1].h = 0.089f;
+}
+
+static void poseWide(BloubPose &p, float t)
+{
+  (void)t;
+  setBase(p);
+  p.yaw = 6.92f;
+  p.pitch = -21.96f;
+  p.roll = 11.6f;
+  p.split = 18.43f;
+  p.eyes[0].w = p.eyes[1].w = 0.356f;
+  p.eyes[0].h = p.eyes[1].h = 0.875f;
+}
+
+// 三个点从左到右依次脉冲；球本身变成中间那个点，所以形变是连续的
+static float dotPulse(float t, int index)
+{
+  float p = fmodf((t - index * 0.5f) / 1.5f, 1.0f);
+  if (p < 0.0f)
+    p += 1.0f;
+  const float k = p < 0.5f ? 0.5f - 0.5f * cosf(p * TAU) : 0.0f;
+  return clampf(k * 2.0f);
+}
+
+static void poseThinking(BloubPose &p, float t)
+{
+  setBase(p);
+  const float mid = dotPulse(t, 1);
+  const float emerge = 0.3f + 0.7f * easeOutCubic(clampf(t / 0.3f));
+  setCircle(p, DOT_R * (1.0f + (DOT_PEAK - 1.0f) * mid), DOT_X[1]);
+  p.eyeAlpha = 0.0f;
+  p.dotCount = 2;
+  p.dots[0].x = DOT_X[0] * emerge;
+  p.dots[0].y = 0.0f;
+  p.dots[0].r = DOT_R * (1.0f + (DOT_PEAK - 1.0f) * dotPulse(t, 0));
+  p.dots[1].x = DOT_X[2] * emerge;
+  p.dots[1].y = 0.0f;
+  p.dots[1].r = DOT_R * (1.0f + (DOT_PEAK - 1.0f) * dotPulse(t, 2));
+}
+
+static void poseNotify(BloubPose &p, float t)
+{
+  setBase(p);
+  // 蓝点的 pop：0.3s 左右冲到 +14%，然后稳住
+  const float k = clampf(t / 0.45f);
+  const float pop = 1.0f + (NOTIF_POP - 1.0f) * sinf(k * PI) * (1.0f - k * 0.35f);
+  const float r = NOTIF_R * (k < 1.0f ? pop : 1.0f);
+  const float a = NOTIF_ANGLE * DEG;
+  p.yaw = -21.94f;      // 视线扭到反方向
+  p.pitch = -5.82f;
+  p.roll = -12.2f;
+  p.split = 18.89f;
+  p.eyes[0].w = p.eyes[1].w = 0.505f;
+  p.eyes[0].h = p.eyes[1].h = 0.498f;
+  p.hasNotif = true;
+  p.nx = cosf(a) * NOTIF_DIST;
+  p.ny = sinf(a) * NOTIF_DIST;
+  p.nr = r;
+  p.notch = r + NOTIF_MARGIN;
+}
+
+static void poseEgg(BloubPose &p, float t)
+{
+  (void)t;
+  setBase(p);
+  setProfile(p, BLOUB_PROFILE_EGG);
+  p.yaw = 19.97f;
+  p.pitch = 26.01f;
+  p.roll = -17.1f;
+  p.split = 11.07f;     // 眼睛跟着身体一起收紧
+  p.eyes[0].w = p.eyes[1].w = 0.164f;
+  p.eyes[0].h = p.eyes[1].h = 0.385f;
+}
+
+static void poseHexagon(BloubPose &p, float t)
+{
+  (void)t;
+  setBase(p);
+  setProfile(p, BLOUB_PROFILE_HEXAGON);
+  p.yaw = 23.11f;
+  p.pitch = 24.42f;
+  p.roll = -13.3f;
+  p.split = 13.37f;
+  p.eyes[0].w = p.eyes[1].w = 0.177f;
+  p.eyes[0].h = p.eyes[1].h = 0.411f;
+}
+
+static void poseSleep(BloubPose &p, float t)
+{
+  setBase(p);
+  // 量得的上下弹跳：±0.19 绕着 +0.11，周期 0.6s
+  setCircle(p, 0.1585f, 0.0f, 0.11f + sinf(t * (TAU / 0.6f)) * 0.19f);
+  p.eyeAlpha = 0.0f;
+}
+
+// 三角形不绕自己转：中心绕原点画半径 0.213 的圆 —— 所以看着像「翻」不像「转」
+static const float TRI_ORBIT = 0.213f;
+
+static void poseOrbit(BloubPose &p, float t)
+{
+  setBase(p);
+  const float ramp = easeInOutCubic(clampf(t / 0.35f));
+  const float rot = -TAU * 1.25f * t * ramp;      // 1.25 圈/秒，逆时针
+  const float back = easeInOutCubic(clampf((t - 1.6f) / 0.9f));
+
+  // 三角 → 圆：半径逐点插值，同时中心偏移收回
+  setProfile(p, BLOUB_PROFILE_TRIANGLE, rot, -TRI_ORBIT * sinf(rot), TRI_ORBIT * cosf(rot));
+  for (int i = 0; i < BLOUB_SAMPLES; i++)
+    p.radii[i] += (1.0f - p.radii[i]) * back;
+  p.cx *= (1.0f - back);
+  p.cy *= (1.0f - back);
+
+  // 眼睛绕球面跑，比轮廓快约 3 倍
+  p.yaw = REST_YAW + sinf(t * 6.5f) * 65.0f * (1.0f - back);
+  p.pitch = -4.0f + back * 32.0f;
+  p.roll = -13.0f;
+  p.eyes[0].w = p.eyes[1].w = 0.18f;
+  p.eyes[0].h = p.eyes[1].h = 0.34f + back * 0.07f;
+
+  const float fade = clampf(t / 0.8f) * clampf((3.6f - t) / 0.9f);
+  for (int i = 0; i < 6; i++)
+    p.arcAlpha[i] = fade * clampf((t - i * 0.13f) / 0.3f);
+}
+
+// 戳一下的轮换顺序：固定，所以行为可复现（比随机更好调试）
+struct Reaction
+{
+  float duration, morph;
+  bool blinkIn;             // 形变被一个眨眼盖住（原版的行为）
+  void (*fn)(BloubPose &, float);
+};
+
+static const Reaction REACTIONS[] = {
+    {1.3f, 0.30f, true, poseWink},
+    {1.4f, 0.45f, true, poseWide},
+    {2.2f, 0.35f, true, poseThinking},
+    {1.8f, 0.45f, true, poseNotify},
+    {1.5f, 0.35f, true, poseEgg},
+    {1.3f, 0.35f, true, poseHexagon},
+    {2.2f, 0.45f, false, poseSleep},
+    {3.4f, 0.55f, false, poseOrbit},
+};
+static const uint8_t REACTION_COUNT = sizeof(REACTIONS) / sizeof(REACTIONS[0]);
+
+// 两个姿势之间插值：半径线性、旋转走最短路、眼睛尺寸和朝向一起补
+static void blendPose(BloubPose &out, const BloubPose &a, const BloubPose &b, float t)
+{
+  for (int i = 0; i < BLOUB_SAMPLES; i++)
+    out.radii[i] = a.radii[i] + (b.radii[i] - a.radii[i]) * t;
+
+  float drot = b.rot - a.rot;
+  while (drot > PI)
+    drot -= TAU;
+  while (drot < -PI)
+    drot += TAU;
+  out.rot = a.rot + drot * t;
+  out.cx = a.cx + (b.cx - a.cx) * t;
+  out.cy = a.cy + (b.cy - a.cy) * t;
+
+  out.yaw = a.yaw + (b.yaw - a.yaw) * t;
+  out.pitch = a.pitch + (b.pitch - a.pitch) * t;
+  out.roll = a.roll + (b.roll - a.roll) * t;
+  out.split = a.split + (b.split - a.split) * t;
+
+  for (int i = 0; i < 2; i++)
+  {
+    out.eyes[i].w = a.eyes[i].w + (b.eyes[i].w - a.eyes[i].w) * t;
+    out.eyes[i].h = a.eyes[i].h + (b.eyes[i].h - a.eyes[i].h) * t;
+    out.eyes[i].open = a.eyes[i].open + (b.eyes[i].open - a.eyes[i].open) * t;
+  }
+  out.eyeAlpha = a.eyeAlpha + (b.eyeAlpha - a.eyeAlpha) * t;
+
+  // 装饰不过渡位置，只跟着形变淡入：省事，而且原版这时也是整块换的
+  out.dotCount = t > 0.5f ? b.dotCount : a.dotCount;
+  if (out.dotCount)
+  {
+    out.dots[0] = b.dots[0];
+    out.dots[1] = b.dots[1];
+  }
+  out.hasNotif = t > 0.5f ? b.hasNotif : a.hasNotif;
+  out.nx = b.nx;
+  out.ny = b.ny;
+  out.nr = b.nr;
+  out.notch = b.notch;
+  for (int i = 0; i < 6; i++)
+    out.arcAlpha[i] = b.arcAlpha[i] * t;
+
+}
+
+// ============================================================
+// BloubFace
+// ============================================================
+
+// 扫描线填充用的桶：head 按行挂边，next 串起同一起始行的边
+static int16_t s_head[SCREEN_H + 2];
+static int16_t s_next[BLOUB_SAMPLES * 4];
+
+void BloubFace::begin(Arduino_GFX *panel, Arduino_Canvas *canvas)
+{
+  _panel = panel;
+  _canvas = canvas;
+  _gfx = canvas ? (Arduino_GFX *)canvas : panel;
+
+  // 抗锯齿混合要直接写像素，只有 rotation 0 的 canvas 帧缓冲才是连续 RGB565
+  _surf.fb = (canvas && canvas->getRotation() == 0) ? canvas->getFramebuffer() : nullptr;
+  _surf.w = SCREEN_W;
+  _surf.h = SCREEN_H;
+  _surf.gfx = panel;
+
+  // 局部推屏的暂存：按行拷成连续位图再推（draw16bitRGBBitmap 不认 stride）
+  if (!_stageBuf)
+    _stageBuf = (uint16_t *)malloc((size_t)STAGE_W * STAGE_H * 2);
+  memset(_cov, 0, sizeof(_cov));
+  // 行边界先设成「空」：眼睛裁剪靠它判断，没画过的行不能给 0
+  for (int y = 0; y < SCREEN_H; y++)
+  {
+    _rowX0[y] = SCREEN_W;
+    _rowX1[y] = -1;
+  }
+
+  _forceDraw = true;
+  _reacting = false;
+  _reaction = 0xFF;
+  _morphDur = 0.0f;
+  _t0 = 0.0f;
+}
+
+void BloubFace::invalidate()
+{
+  const float now = millis() / 1000.0f;
+  _t0 = now;
+  _reacting = false;
+  _reaction = 0xFF;
+  _morphT0 = -100.0f;
+  _morphDur = 0.0f;
+  _blinkHideT0 = -100.0f;
+  _lastDirty = {0, 0, -1, -1};
+  _forceDraw = true;
+}
+
+bool BloubFace::onTouch(int16_t x, int16_t y)
+{
+  (void)x;
+  (void)y;
+  const float now = millis() / 1000.0f;
+  const float t = now - _t0;
+
+  _reaction = (_reaction == 0xFF) ? 0 : (uint8_t)((_reaction + 1) % REACTION_COUNT);
+  _reacting = true;
+  _reactT0 = t;
+
+  // 从「此刻屏幕上实际的样子」开始形变，连续、不会跳
+  _from = _cur;
+  _morphT0 = t;
+  _morphDur = REACTIONS[_reaction].morph;
+  if (REACTIONS[_reaction].blinkIn)
+    _blinkHideT0 = t;
+  return true;
+}
+
+void BloubFace::tick()
+{
+  if (!_gfx)
+    return;
+
+  const uint32_t nowMs = millis();
+  if (!_forceDraw && nowMs - _lastFrameMs < FRAME_MS)
+    return;
+  _lastFrameMs = nowMs;
+
+  const float t = nowMs / 1000.0f - _t0;
+
+  // 反应演完就回待机（回程同样是一次形变）
+  if (_reacting && t - _reactT0 > REACTIONS[_reaction].duration)
+  {
+    _reacting = false;
+    _reaction = 0xFF;
+    _from = _cur;
+    _morphT0 = t;
+    _morphDur = 0.40f;
+  }
+
+  const bool full = _forceDraw;
+  _forceDraw = false;
+  renderFrame(full);
+}
+
+void BloubFace::composePose(BloubPose &out, float t) const
+{
+  if (_reacting)
+    REACTIONS[_reaction].fn(out, t - _reactT0);
+  else
+    poseIdle(out, t);
+
+  if (_morphDur > 0.0f)
+  {
+    const float m = clampf((t - _morphT0) / _morphDur);
+    if (m < 1.0f)
+    {
+      const BloubPose target = out;
+      blendPose(out, _from, target, easeOutQuint(m));
+    }
+  }
+}
+
+// 待机的那点「活着」：视线漂移 + 眨眼（呼吸幅度量下来只有 0.5%，
+// 整屏铺满时那点缩放看不见，干脆不做，免得屏幕边缘抖）
+void BloubFace::applyLiveliness(BloubPose &p, float t) const
+{
+  float lid = blinkLid(t);
+  if (t >= _blinkHideT0 && t < _blinkHideT0 + BLINK_DUR)
+  {
+    // 切状态时用一个眨眼盖住形变（原版的 blinkIn）
+    const float k = (t - _blinkHideT0) / BLINK_DUR;
+    lid = k < 0.45f ? 1.0f - k / 0.45f : (k - 0.45f) / 0.55f;
+  }
+  p.eyes[0].open *= lid;
+  p.eyes[1].open *= lid;
+
+  // 视线漂移对每个状态都叠加：只给待机加的话，切状态那一帧会看见眼睛「跳」一下
+  p.yaw += loopNoise(t, 11.3f, 0.4f) * 5.5f + loopNoise(t, 3.7f, 2.1f) * 1.6f;
+  p.pitch += loopNoise(t, 9.1f, 1.3f) * 4.2f + loopNoise(t, 4.3f, 0.7f) * 1.3f;
+  p.roll += loopNoise(t, 13.7f, 3.2f) * 2.2f;
+}
+
+// 64 个半径 → 屏幕上的闭合多边形。
+// 形状是星形（每个角度只有一个半径），所以任意两行之间只有一个区间，
+// 扫描线只需要一对交点 —— 这也是原版「任意两个形状逐点插值就能形变」的前提。
+void BloubFace::buildSilhouette(const BloubPose &p)
+{
+  const float cr = cosf(p.rot), sr = sinf(p.rot);
+  float sx[BLOUB_SAMPLES], sy[BLOUB_SAMPLES];
+  for (int i = 0; i < BLOUB_SAMPLES; i++)
+  {
+    const float th = (i / (float)BLOUB_SAMPLES) * TAU;
+    const float r = p.radii[i] * BODY_R;
+    const float x = r * cosf(th), y = r * sinf(th);
+    // 整个轮廓绕圆心转，再乘缩放、加中心偏移
+    sx[i] = SCREEN_W * 0.5f + (x * cr - y * sr) + p.cx * BODY_R;
+    sy[i] = SCREEN_H * 0.5f + (x * sr + y * cr) + p.cy * BODY_R;
+  }
+
+  // 原版 SVG 走的是 Catmull-Rom（tension 1/6）→ 三次贝塞尔；这里按同一条曲线
+  // 细分成 4 段/采样点，256 个点的多边形在 466px 上已经看不出折线
+  const float tension = 1.0f / 6.0f;
+  const int sub = SUB;
+  int k = 0;
+  for (int i = 0; i < BLOUB_SAMPLES; i++)
+  {
+    const int i0 = (i - 1 + BLOUB_SAMPLES) % BLOUB_SAMPLES;
+    const int i2 = (i + 1) % BLOUB_SAMPLES;
+    const int i3 = (i + 2) % BLOUB_SAMPLES;
+    const float c1x = sx[i] + (sx[i2] - sx[i0]) * tension;
+    const float c1y = sy[i] + (sy[i2] - sy[i0]) * tension;
+    const float c2x = sx[i2] - (sx[i3] - sx[i]) * tension;
+    const float c2y = sy[i2] - (sy[i3] - sy[i]) * tension;
+    for (int j = 0; j < sub; j++)
+    {
+      const float u = (float)j / sub, mu = 1.0f - u;
+      const float a = mu * mu * mu, b = 3.0f * mu * mu * u;
+      const float c = 3.0f * mu * u * u, d = u * u * u;
+      _px[k] = a * sx[i] + b * c1x + c * c2x + d * sx[i2];
+      _py[k] = a * sy[i] + b * c1y + c * c2y + d * sy[i2];
+      k++;
+    }
+  }
+  _px[k] = _px[0];   // 收尾：最后一条边的终点
+  _py[k] = _py[0];
+}
+
+void BloubFace::fillSilhouette(uint16_t color)
+{
+  const int n = BLOUB_SAMPLES * SUB;   // 边数（点数也是 n，末点重复了首点）
+
+  float minY = 1e9f, maxY = -1e9f;
+  for (int i = 0; i < n; i++)
+  {
+    if (_py[i] < minY)
+      minY = _py[i];
+    if (_py[i] > maxY)
+      maxY = _py[i];
+  }
+  int y0 = (int)floorf(minY) - 1;
+  int y1 = (int)ceilf(maxY) + 1;
+  if (y0 < 0)
+    y0 = 0;
+  if (y1 > SCREEN_H - 1)
+    y1 = SCREEN_H - 1;
+
+  // 行边界默认「空」，眼睛裁剪靠它判断
+  for (int y = y0; y <= y1; y++)
+  {
+    _rowX0[y] = SCREEN_W;
+    _rowX1[y] = -1;
+  }
+
+  // 边按起始行分桶，扫描时只处理当前活跃的几条（否则每行都要过 256 条边）
+  for (int y = y0; y <= y1 + 1; y++)
+    s_head[y] = -1;
+  for (int i = 0; i < n; i++)
+  {
+    const float ay = _py[i], by = _py[i + 1];
+    if (ay == by)
+      continue;
+    const float top = ay < by ? ay : by;
+    int row = (int)floorf(top);
+    if (row < y0)
+      row = y0;
+    if (row > y1)
+      continue;
+    s_next[i] = s_head[row];
+    s_head[row] = i;
+  }
+
+  int16_t act[32];
+  int actN = 0;
+
+  for (int y = y0; y <= y1; y++)
+  {
+    for (int e = s_head[y]; e >= 0; e = s_next[e])
+    {
+      if (actN < 32)
+        act[actN++] = (int16_t)e;
+    }
+
+    int xmin = SCREEN_W, xmax = -1;
+
+    for (int s = 0; s < SUB; s++)
+    {
+      const float py = y + (s + 0.5f) / SUB;
+
+      // 扫过底边的边可以退出了
+      for (int i = 0; i < actN; i++)
+      {
+        const int e = act[i];
+        const float ay = _py[e], by = _py[e + 1];
+        const float bot = ay > by ? ay : by;
+        if (bot <= py)
+        {
+          act[i] = act[--actN];
+          i--;
+        }
+      }
+      if (actN < 2)
+        continue;
+
+      float xs[16];
+      int xn = 0;
+      for (int i = 0; i < actN && xn < 16; i++)
+      {
+        const int e = act[i];
+        const float ax = _px[e], ay = _py[e], bx = _px[e + 1], by = _py[e + 1];
+        if ((ay <= py && by > py) || (by <= py && ay > py))
+          xs[xn++] = ax + (py - ay) * (bx - ax) / (by - ay);
+      }
+      if (xn < 2)
+        continue;
+
+      // 交点很少（星形一般 2 个），插入排序最省
+      for (int i = 1; i < xn; i++)
+      {
+        const float v = xs[i];
+        int j = i - 1;
+        while (j >= 0 && xs[j] > v)
+        {
+          xs[j + 1] = xs[j];
+          j--;
+        }
+        xs[j + 1] = v;
+      }
+
+      for (int i = 0; i + 1 < xn; i += 2)
+      {
+        float xa = xs[i], xb = xs[i + 1];
+        if (xb <= 0.0f || xa >= SCREEN_W)
+          continue;
+        int ia = (int)floorf(xa), ib = (int)floorf(xb);
+        if (ia < 0)
+          ia = 0;
+        if (ib > SCREEN_W - 1)
+          ib = SCREEN_W - 1;
+        if (ib < ia)
+          continue;
+
+        if (ia == ib)
+        {
+          float f = (xb - xa) * SUB;
+          _cov[ia] += (uint8_t)(f > 16.0f ? 16.0f : f + 0.5f);
+        }
+        else
+        {
+          float f = (ia + 1 - xa) * SUB;      // 左边那格被覆盖的比例
+          _cov[ia] += (uint8_t)(f > 16.0f ? 16.0f : f + 0.5f);
+          for (int x = ia + 1; x < ib; x++)
+            _cov[x] += SUB;
+          f = (xb - ib) * SUB;                // 右边那格
+          _cov[ib] += (uint8_t)(f > 16.0f ? 16.0f : f + 0.5f);
+        }
+        if (ia < xmin)
+          xmin = ia;
+        if (ib > xmax)
+          xmax = ib;
+      }
+    }
+
+    if (xmax < 0)
+      continue;
+    _rowX0[y] = (int16_t)xmin;
+    _rowX1[y] = (int16_t)xmax;
+
+    for (int x = xmin; x <= xmax; x++)
+    {
+      const uint8_t c = _cov[x];
+      if (c)
+        cjkBlendPixel(_surf, x, y, color, c > 16 ? 16 : c);
+      _cov[x] = 0;
+    }
+  }
+}
+
+// 一只眼睛：球面切平面上的椭圆，按到边界的距离做覆盖率。
+// lid 是眨眼系数（屏幕纵向压扁，不是沿胶囊轴缩短 —— 原版量出来就是这样）。
+void BloubFace::drawEye(const float frame[6], float w, float h, float lid, float alpha)
+{
+  if (alpha <= 0.02f || w <= 0.0f || h <= 0.0f)
+    return;
+
+  const float k = 0.06f + 0.94f * clampf(lid);
+  // 半轴用「球半径 = 1」为单位：切平面矩阵的列已经乘过 BODY_R，
+  // 逆变换出来的 u/v 也就是球半径单位。这里再乘一次就会整屏变白。
+  const float hw = w * 0.5f, hh = h * 0.5f;
+  const float ax = frame[2] * BODY_R, bx = frame[3] * BODY_R;   // 沿眼宽
+  const float cx = frame[4] * BODY_R, dx = frame[5] * BODY_R;   // 沿眼高
+  const float det = ax * dx - cx * bx;
+  if (fabsf(det) < 1e-4f)
+    return;
+
+  const float ex = SCREEN_W * 0.5f + frame[0] * BODY_R;
+  const float ey = SCREEN_H * 0.5f + frame[1] * BODY_R;
+
+  const float rx = sqrtf(ax * ax * hw * hw + cx * cx * hh * hh) + 2.0f;
+  const float ry = (sqrtf(bx * bx * hw * hw + dx * dx * hh * hh)) * k + 2.0f;
+  const float rmin = (hw < hh ? hw : hh) * BODY_R;   // 换算回像素，给覆盖率用
+
+  int x0 = (int)(ex - rx), x1 = (int)(ex + rx) + 1;
+  int y0 = (int)(ey - ry), y1 = (int)(ey + ry) + 1;
+  if (x0 < 0)
+    x0 = 0;
+  if (y0 < 0)
+    y0 = 0;
+  if (x1 > SCREEN_W - 1)
+    x1 = SCREEN_W - 1;
+  if (y1 > SCREEN_H - 1)
+    y1 = SCREEN_H - 1;
+
+  for (int py = y0; py <= y1; py++)
+  {
+    const float pyc = py + 0.5f - ey;
+    const float dy = pyc / k;
+    const int rowA = _rowX0[py], rowB = _rowX1[py];
+    for (int px = x0; px <= x1; px++)
+    {
+      if (px < rowA || px > rowB)   // 轮廓裁剪：身体缩小后眼睛自动被剪掉
+        continue;
+      const float pxc = px + 0.5f - ex;
+      const float u = (dx * pxc - cx * dy) / det;
+      const float v = (-bx * pxc + ax * dy) / det;
+      const float q = (u / hw) * (u / hw) + (v / hh) * (v / hh);
+      if (q > 1.0f)
+        continue;
+      // 到椭圆边界的近似距离，够抗锯齿用
+      const float d = (1.0f - sqrtf(q)) * rmin;
+      const uint8_t c = (uint8_t)(covOf(d) * alpha + 0.5f);
+      if (c)
+        cjkBlendPixel(_surf, px, py, COL_EYE, c);
+    }
+  }
+  markDirty(ex - rx, ey - ry);
+  markDirty(ex + rx, ey + ry);
+}
+
+void BloubFace::fillDisc(float cx, float cy, float r, uint16_t color, float alpha)
+{
+  if (alpha <= 0.02f || r <= 0.0f)
+    return;
+  const float r2 = (r + 0.5f) * (r + 0.5f);
+  int x0 = (int)(cx - r - 1), x1 = (int)(cx + r + 1);
+  int y0 = (int)(cy - r - 1), y1 = (int)(cy + r + 1);
+  if (x0 < 0)
+    x0 = 0;
+  if (y0 < 0)
+    y0 = 0;
+  if (x1 > SCREEN_W - 1)
+    x1 = SCREEN_W - 1;
+  if (y1 > SCREEN_H - 1)
+    y1 = SCREEN_H - 1;
+  for (int y = y0; y <= y1; y++)
+  {
+    const float dy = y + 0.5f - cy;
+    for (int x = x0; x <= x1; x++)
+    {
+      const float dx = x + 0.5f - cx;
+      const float d2 = dx * dx + dy * dy;
+      if (d2 > r2)
+        continue;
+      const uint8_t c = (uint8_t)(covOf(r - sqrtf(d2)) * alpha + 0.5f);
+      if (c)
+        cjkBlendPixel(_surf, x, y, color, c);
+    }
+  }
+  markDirty(cx - r - 1, cy - r - 1);
+  markDirty(cx + r + 1, cy + r + 1);
+}
+
+// 一段有宽度的线（轨道环用）：按点到线段的距离算覆盖率
+void BloubFace::strokeSeg(float x0, float y0, float x1, float y1, float width,
+                          uint16_t color, float alpha)
+{
+  if (alpha <= 0.02f)
+    return;
+  const float half = width * 0.5f;
+  const float ex = x1 - x0, ey = y1 - y0;
+  const float len2 = ex * ex + ey * ey;
+  if (len2 < 1e-4f)
+    return;
+
+  int xa = (int)(fminf(x0, x1) - half - 1), xb = (int)(fmaxf(x0, x1) + half + 1);
+  int ya = (int)(fminf(y0, y1) - half - 1), yb = (int)(fmaxf(y0, y1) + half + 1);
+  if (xa < 0)
+    xa = 0;
+  if (ya < 0)
+    ya = 0;
+  if (xb > SCREEN_W - 1)
+    xb = SCREEN_W - 1;
+  if (yb > SCREEN_H - 1)
+    yb = SCREEN_H - 1;
+
+  for (int py = ya; py <= yb; py++)
+  {
+    const float pyc = py + 0.5f;
+    for (int px = xa; px <= xb; px++)
+    {
+      const float pxc = px + 0.5f;
+      const float t = clampf(((pxc - x0) * ex + (pyc - y0) * ey) / len2);
+      const float ddx = pxc - (x0 + t * ex);
+      const float ddy = pyc - (y0 + t * ey);
+      const float d = sqrtf(ddx * ddx + ddy * ddy);
+      const uint8_t c = (uint8_t)(covOf(half - d) * alpha + 0.5f);
+      if (c)
+        cjkBlendPixel(_surf, px, py, color, c);
+    }
+  }
+  markDirty(xa, ya);
+  markDirty(xb, yb);
+}
+
+// 轨道环：3D 圆的正交投影，z < 0 的部分被身体挡住，所以分两趟画
+void BloubFace::drawArcs(const BloubPose &p, float t, bool front)
+{
+  for (int r = 0; r < 6; r++)
+  {
+    const float op = p.arcAlpha[r];
+    if (op <= 0.01f)
+      continue;
+
+    const BloubRing &s = BLOUB_RINGS[r];
+    const float spin = s.phase + t * s.speed * TAU;
+    const float cu = cosf(s.tilt), su = sinf(s.tilt);
+    const float kz = sqrtf(fmaxf(0.0f, 1.0f - s.k * s.k));
+    const int n = 24;
+    const float span = s.sweep * TAU;
+
+    float prevX = 0, prevY = 0, prevZ = 0;
+    for (int i = 0; i <= n; i++)
+    {
+      const float th = spin + (i / (float)n) * span;
+      const float ct = cosf(th), st = sinf(th);
+      const float x = s.a * (ct * cu + st * -su * s.k) + s.cx;
+      const float y = s.a * (ct * su + st * cu * s.k) + s.cy;
+      const float z = s.a * st * kz;
+      const float sx = SCREEN_W * 0.5f + x * ARC_R;
+      const float sy = SCREEN_H * 0.5f + y * ARC_R;
+
+      if (i > 0 && ((prevZ < 0.0f) == front))
+      {
+        const uint16_t col = hsl565(s.hue + s.hue_span * (i / (float)n));
+        strokeSeg(prevX, prevY, sx, sy, fmaxf(1.5f, s.width * ARC_R), col, op);
+      }
+      prevX = sx;
+      prevY = sy;
+      prevZ = z;
+    }
+  }
+}
+
+void BloubFace::markDirty(float x, float y)
+{
+  const int ix = (int)x, iy = (int)y;
+  if (_dirty.x1 < _dirty.x0)
+  {
+    _dirty.x0 = _dirty.x1 = (int16_t)ix;
+    _dirty.y0 = _dirty.y1 = (int16_t)iy;
+    return;
+  }
+  if (ix < _dirty.x0)
+    _dirty.x0 = (int16_t)ix;
+  if (ix > _dirty.x1)
+    _dirty.x1 = (int16_t)ix;
+  if (iy < _dirty.y0)
+    _dirty.y0 = (int16_t)iy;
+  if (iy > _dirty.y1)
+    _dirty.y1 = (int16_t)iy;
+}
+
+void BloubFace::markDirtyRect(const Rect &r)
+{
+  markDirty(r.x0, r.y0);
+  markDirty(r.x1, r.y1);
+}
+
+// 状态是不是「整屏那么大的球」：是的话身体不用重画，只擦上一帧的脏区就够
+static bool isFullBall(const BloubPose &p)
+{
+  if (fabsf(p.cx) > 0.001f || fabsf(p.cy) > 0.001f)
+    return false;
+  for (int i = 0; i < BLOUB_SAMPLES; i++)
+    if (fabsf(p.radii[i] - 1.0f) > 0.002f)
+      return false;
+  return true;
+}
+
+void BloubFace::renderFrame(bool full)
+{
+  const float t = millis() / 1000.0f - _t0;
+
+  BloubPose p;
+  composePose(p, t);
+  _cur = p;              // 形变起点：存档的是「没加抖动的原始姿势」
+  applyLiveliness(p, t);
+
+  bool hasArcs = false;
+  for (int i = 0; i < 6; i++)
+    if (p.arcAlpha[i] > 0.01f)
+      hasArcs = true;
+
+  // 整屏铺满的球（待机 / 眨眼 / 瞪眼 / 通知）身体不动，只重画眼睛那一小块；
+  // 其余状态（蛋形、六边形、三个点、小圆、三角 + 轨道）身体在变，整屏重画
+  const bool wholeScreen = full || hasArcs || !isFullBall(p);
+
+  _dirty = {0, 0, -1, -1};
+
+  if (wholeScreen)
+  {
+    if (_surf.fb)
+      ui::fillRect(_surf, 0, 0, SCREEN_W, SCREEN_H, COL_BG);
+    else
+      _gfx->fillScreen(COL_BG);
+    buildSilhouette(p);
+    fillSilhouette(COL_INK);
+  }
+  else if (_lastDirty.x1 >= _lastDirty.x0)
+  {
+    // 身体是均匀的墨色，用墨色把上一帧的眼睛 / 通知点盖回去就干净了
+    const int16_t w = _lastDirty.x1 - _lastDirty.x0 + 1;
+    const int16_t h = _lastDirty.y1 - _lastDirty.y0 + 1;
+    if (_surf.fb)
+      ui::fillRect(_surf, _lastDirty.x0, _lastDirty.y0, w, h, COL_INK);
+    else
+      _gfx->fillRect(_lastDirty.x0, _lastDirty.y0, w, h, COL_INK);
+  }
+
+  // 轨道环的后半圈：先画，再被身体挡住 —— 真实的深度排序，看起来才像「绕着转」
+  if (hasArcs)
+    drawArcs(p, t, false);
+
+  const float scale = BODY_R;
+
+  for (int i = 0; i < p.dotCount; i++)
+    fillDisc(SCREEN_W * 0.5f + p.dots[i].x * scale, SCREEN_H * 0.5f + p.dots[i].y * scale,
+             p.dots[i].r * scale, COL_INK, 1.0f);
+
+  if (p.hasNotif)
+  {
+    const float nx = SCREEN_W * 0.5f + p.nx * scale * NOTIF_K;
+    const float ny = SCREEN_H * 0.5f + p.ny * scale * NOTIF_K;
+    fillDisc(nx, ny, p.notch * scale, COL_BG, 1.0f);   // 在身体上挖一个缺口
+    fillDisc(nx, ny, p.nr * scale, COL_NOTIF, 1.0f);
+  }
+
+  if (hasArcs)
+    drawArcs(p, t, true);
+
+  if (p.eyeAlpha > 0.02f)
+  {
+    // 球面朝向 → 两只眼睛的切平面（外侧那只更窄更小，透视是算出来的）
+    const float yaw = p.yaw * DEG, pitch = p.pitch * DEG, roll = p.roll * DEG;
+    float f[3] = {0, 0, 1}, right[3] = {1, 0, 0}, down[3] = {0, 1, 0};
+    float c = cosf(yaw), s = sinf(yaw);
+    float nf[3] = {f[0] * c + right[0] * s, f[1] * c + right[1] * s, f[2] * c + right[2] * s};
+    float nr[3] = {right[0] * c - f[0] * s, right[1] * c - f[1] * s, right[2] * c - f[2] * s};
+    for (int i = 0; i < 3; i++)
+    {
+      f[i] = nf[i];
+      right[i] = nr[i];
+    }
+    c = cosf(pitch);
+    s = sinf(pitch);
+    float nd[3] = {down[0] * c + f[0] * s, down[1] * c + f[1] * s, down[2] * c + f[2] * s};
+    f[0] = f[0] * c - down[0] * s;
+    f[1] = f[1] * c - down[1] * s;
+    f[2] = f[2] * c - down[2] * s;
+    for (int i = 0; i < 3; i++)
+      down[i] = nd[i];
+    c = cosf(roll);
+    s = sinf(roll);
+    float nrr[3] = {right[0] * c + down[0] * s, right[1] * c + down[1] * s,
+                    right[2] * c + down[2] * s};
+    for (int i = 0; i < 3; i++)
+    {
+      down[i] = down[i] * c - right[i] * s;
+      right[i] = nrr[i];
+    }
+
+    for (int e = 0; e < 2; e++)
+    {
+      const float side = (e == 0) ? -1.0f : 1.0f;
+      const float a = p.split * side * DEG;
+      const float ca = cosf(a), sa = sinf(a);
+      float ef[3] = {f[0] * ca + right[0] * sa, f[1] * ca + right[1] * sa,
+                     f[2] * ca + right[2] * sa};
+      float er[3] = {right[0] * ca - f[0] * sa, right[1] * ca - f[1] * sa,
+                     right[2] * ca - f[2] * sa};
+      const float frame[6] = {ef[0], ef[1], er[0], er[1], down[0], down[1]};
+      drawEye(frame, p.eyes[e].w, p.eyes[e].h, p.eyes[e].open, p.eyeAlpha);
+    }
+  }
+
+  if (wholeScreen)
+  {
+    if (_canvas)
+      _canvas->flush();
+    else if (_gfx)
+      _gfx->flush();
+    _lastDirty = {0, 0, (int16_t)(SCREEN_W - 1), (int16_t)(SCREEN_H - 1)};
+  }
+  else
+  {
+    // 推屏要覆盖「擦掉的」+「新画的」两块；但下一帧只需要再擦这一次画过的地方，
+    // 所以先存一份 _dirty，别让并集越滚越大（否则每帧都会退化成整屏推）。
+    const Rect cur = _dirty;
+    markDirtyRect(_lastDirty);
+    flushRect(_dirty);
+    _lastDirty = cur;
+  }
+}
+
+void BloubFace::flushRect(const Rect &r)
+{
+  if (!_surf.fb || !_panel)
+    return;
+
+  int16_t x = r.x0, y = r.y0;
+  int16_t w = (int16_t)(r.x1 - r.x0 + 1), h = (int16_t)(r.y1 - r.y0 + 1);
+  if (w <= 0 || h <= 0)
+    return;
+
+  if (x < 0)
+  {
+    w += x;
+    x = 0;
+  }
+  if (y < 0)
+  {
+    h += y;
+    y = 0;
+  }
+  if (x + w > SCREEN_W)
+    w = SCREEN_W - x;
+  if (y + h > SCREEN_H)
+    h = SCREEN_H - y;
+  if (w <= 0 || h <= 0)
+    return;
+
+  // 偶数对齐：QSPI 按 16bit 打包像素，偶起点 + 偶宽不会有半个像素的余量
+  x &= ~1;
+  w = (int16_t)((w + 1) & ~1);
+  if (x + w > SCREEN_W)
+    w = SCREEN_W - x;
+
+  if (_stageBuf && w <= STAGE_W && h <= STAGE_H)
+  {
+    for (int16_t row = 0; row < h; row++)
+      memcpy(_stageBuf + (size_t)row * w, _surf.fb + (size_t)(y + row) * SCREEN_W + x,
+             (size_t)w * 2);
+    _panel->draw16bitRGBBitmap(x, y, _stageBuf, w, h);
+    return;
+  }
+
+  // 矩形超过暂存：整屏推一次（这一帧反正整屏都变了）
+  if (_canvas)
+    _canvas->flush();
+  else
+    _gfx->flush();
+}

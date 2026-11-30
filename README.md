@@ -1,10 +1,12 @@
 # Orbis
 
 Waveshare **ESP32-S3-Touch-AMOLED-1.75**（466×466 CO5300 QSPI 圆屏）上的 Arduino / PlatformIO 工程。
-当前进度：**v0.3 主页 + 媒体遥控** —— 开机先进主页（功能选择），点图标进入媒体页；
+当前进度：**v0.4 主页 + 媒体遥控 + Bloub 小墨点** —— 开机先进主页（功能选择），点图标进入对应功能页；
 **蓝牙只在媒体页里启动**（主页不广播、不连手机），媒体页走 Apple Media Service（AMS），
 显示 iPhone 正在播放的歌名/歌手/专辑/进度，点屏幕控制上一首 / 播放暂停 / 下一首；
-**单击 BOOT 键退回主页**（顺带停广播并断开），PWR 键亮灭屏。旧的模拟表盘代码仍在仓库里但 `main.cpp` 已不引用。
+**单击 BOOT 键退回主页**（顺带停广播并断开），PWR 键亮灭屏。
+第二个功能页 **Bloub** 是黑底上的一个会眨眼的小墨点（整屏铺满），戳一下换一个反应。
+旧的模拟表盘代码仍在仓库里但 `main.cpp` 已不引用。
 
 ## 硬件
 
@@ -24,11 +26,13 @@ Waveshare **ESP32-S3-Touch-AMOLED-1.75**（466×466 CO5300 QSPI 圆屏）上的 
 platformio.ini          # 平台 / Flash / PSRAM / 依赖
 include/board_pins.h    # 官方引脚定义（含 BOOT 键 GPIO0）
 include/config.h        # WiFi、时区、NTP、亮度、BLE 设备名、触摸校准
-src/main.cpp            # 启动、功能页路由（主页 / 媒体页）、屏幕开关、BOOT 键、主循环
+src/main.cpp            # 启动、功能页路由（主页 / 媒体页 / Bloub）、屏幕开关、BOOT 键、主循环
 src/home_face.h/.cpp    # 主页：功能图标网格、连接状态行、点选进入
 src/apps.h              # 功能（App）枚举表，加新功能从这里开始
 src/ui_draw.h           # 覆盖率抗锯齿几何 + 居中文字 + 音符图标（两个页面共用）
 src/media_face.h/.cpp   # 媒体页绘制（布局常量、圆环、按钮）
+src/bloub_face.h/.cpp   # Bloub 页：9 个姿势、扫描线填充、球面眼睛、轨道环
+src/bloub_data.h        # Bloub 的测量数据（3 个轮廓 + 6 条轨道环），Python 预览也读它
 src/ams_client.h/.cpp   # BLE + AMS 协议（配对、Remote Command、播放信息解析）
 src/cjk_font.h/.cpp     # 2bpp 灰阶点阵字体渲染 + RGB565 alpha 混合
 src/font_title_30.cpp   # 30px 标题字体（10711 字形，2bpp，约 2.2MB 位图）
@@ -38,6 +42,7 @@ src/clock_face.h/.cpp   # 旧表盘（main.cpp 未引用，仅保留几何代码
 tools/gen_font.py       # 字体生成脚本（FreeType 灰阶 → 2bpp 打包成 .cpp）
 tools/preview_face.py   # 不开硬件、离线渲染媒体页预览图（核对布局/抗锯齿）
 tools/preview_home.py   # 不开硬件、离线渲染主页预览图（纯标准库，不依赖 numpy/Pillow）
+tools/preview_bloub.py  # 不开硬件、离线渲染 Bloub（九宫格总览 / 单帧大图）
 docs/                   # 预览图与巡检资料
 ```
 
@@ -260,6 +265,57 @@ python tools/preview_home.py --name home_draft  # 换一个输出文件名，方
   做指纹比对（`elapsed` 不参与），内容没变时走局部刷新，不再为了走进度条整屏重绘。
 - 断连后自动回到广播状态（日志 `[AMS] disconnected, resume advertising`），等待下次连接。
 
+## Bloub（会眨眼的小墨点）
+
+![Bloub 状态总览](docs/bloub_board.png)
+
+形象来自 [jeremy-prt/bloub](https://github.com/jeremy-prt/bloub)（MIT）：**一个填充的团块 + 两只
+眼睛**，没有别的。原版是网页上的 SVG，这里按同一套测量数据在圆屏上重画了一遍。
+
+### 操作
+
+| 动作 | 结果 |
+|---|---|
+| 进入页面 | 从待机开始：眨眼（1.9~4.6s 一次，偶尔双眨）+ 视线漂移 |
+| 轻触屏幕任意位置 | 戳一下，按固定顺序换一个反应，做完回待机 |
+| 单击 BOOT | 回主页 |
+
+反应顺序（固定，不用随机，行为可复现）：
+眨眼 → 瞪大眼 → 思考三点 → 通知（蓝点 + 身体缺口）→ 蛋形 → 六边形 → 休眠小球 → 轨道（彩色环 + 转的三角）。
+
+### 和原版的三处差别（都是有意的）
+
+1. **整屏铺满**：团块半径 = 屏幕半径 233px，屏幕边缘就是轮廓边缘；没有外圈、没有留白。
+2. **纯黑背景 + 白眼睛**：原版是纸白底、黑身体、眼睛是挖出来的洞。这里背景是黑的，
+   洞里透出来什么都没有，所以直接把眼睛画白；身体用近黑的墨色 `#1c1c22`
+   （纯黑会和背景糊在一起，思考的三个点、休眠的小球就看不见了）。
+3. **只留 9 个状态里适合当表的**，动画序列改成「戳一下换一个」，没搬原版的时间线编辑器。
+
+### 渲染（`src/bloub_face.cpp`）
+
+- **姿势是时间的纯函数**：`pose(t)` 没有任何跨帧状态，所以切页回来、息屏唤醒、
+  连点几下都不会留下中途姿态。形变 = 两个姿势之间半径线性插值 + 指数 ease-out。
+- **轮廓**：64 个角度上的半径（`src/bloub_data.h`，原版从参考视频逐帧量出来的），
+  按 Catmull-Rom 细分成 256 点多边形，扫描线填充：每条像素行 4 条子采样线
+  → 纵向 4 级覆盖率、横向解析覆盖率，和 `ui_draw.h` 同一套 1/16 口径。
+- **眼睛**：球面切平面上的椭圆投影（头一偏，外侧那只就自然变窄变小，不是贴图），
+  眨眼是屏幕纵向压扁；按轮廓逐行裁剪，身体缩成蛋形/六边形/三角时自动被剪掉。
+- **轨道环**：3D 圆的投影，`z<0` 的半圈先画、被身体盖住，才有「绕着转」的立体感。
+- **脏矩形**：整屏那么大的球（待机/眨眼/瞪眼/通知）身体不动，每帧只擦眼睛那一块、
+  只推那一块；蛋形/六边形/三点/小球/轨道这些身体在变的状态才整屏重画 + 整屏 flush。
+  整屏一帧要搬 434KB（约 40ms），所以 30fps 是上限，帧间隔由 `FRAME_MS` 控制。
+
+### 不开硬件看效果
+
+```bash
+python tools/preview_bloub.py                        # 九宫格总览 → .screenshots/
+python tools/preview_bloub.py --state orbit --t 1.2  # 单帧大图
+python tools/preview_bloub.py --out docs             # README 用图
+```
+
+脚本和固件**共用** `src/bloub_data.h` 里的轮廓/轨道环数据（不再有「两份拷贝」的坑），
+渲染算法也是同一套，改完 `bloub_face.cpp` 先跑它看效果，比烧板子快。
+
 ## 旧表盘（`src/clock_face.cpp`，当前未接线）
 
 ![表盘预览](docs/clock_preview.png)
@@ -293,8 +349,8 @@ python tools/preview_home.py --name home_draft  # 换一个输出文件名，方
 - 亮度固定 170，呼吸感/对比度还没调；面板支持 `gfx->setContrast(CO5300_LowContrast~HighContrast)`
   （WCE 寄存器，提升对比度，深色背景上文字更利），需要时在 `initDisplay()` 里加一行。
 - 息屏只关亮度（`setBrightness(0)`），没有进 sleep；后续可接 AXP2101 降功耗 + 抬腕/触摸唤醒。
-- 主页目前只有「媒体」一个功能，一排多个图标的横向布局已经写好（`APPS[]` + `TILE_GAP`），
-  加第二个功能不用重排版面；主页暂时不显示时间（现在固件里没有 RTC/NTP 数据源，
+- 主页现在有「媒体」和「Bloub」两个功能（`APPS[]` 两条，`TILE_GAP=168` 横向摊开）；
+  再加功能仍然只是往 `APPS[]` 添一行。主页暂时不显示时间（固件里没有 RTC/NTP 数据源，
   以前表盘用的 WiFi 校时流程已经不在 `main.cpp` 里了）。
 - BOOT 长按还没有绑定动作（例如进配网 / 恢复出厂），`pollBootButton()` 里 `held > 900` 的分支就是留的钩子。
 - 回主页只做「停广播 + 断开」，BLE 协议栈仍保持初始化（省 RAM 的角度看不是最省的，但比反复

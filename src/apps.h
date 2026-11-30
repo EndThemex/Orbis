@@ -15,5 +15,6 @@ enum AppId : uint8_t
 {
   APP_HOME = 0,    // 主页本身（不是功能，但页面切换和功能共用一套枚举）
   APP_MEDIA,       // 媒体遥控（BLE + AMS）
+  APP_BLOUB,       // bloub：会眨眼的小墨点
   APP_NONE = 0xFF, // 不是任何页面：主页没点中图标
 };
