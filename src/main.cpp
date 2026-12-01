@@ -339,7 +339,8 @@ static void pollTouch()
       if (ady >= HOME_SWIPE_PX && ady > adx)
       {
         homeDragged = true;
-        // 手指往上推 = 下一页（内容和列表一样往上走）；往下拉 = 上一页
+        // 手指往上推 = 下一页（内容和列表一样往上走）；往下拉 = 上一页。
+        // 首尾是接起来的，最后一页再往上推会绕回主页
         home.swipe(dy < 0 ? +1 : -1);
       }
     }

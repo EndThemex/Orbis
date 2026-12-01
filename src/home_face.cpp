@@ -53,12 +53,21 @@ static const uint32_t HOME_SLIDE_MS = 190;
 static const int16_t DOT_Y = 438;
 static const int16_t DOT_GAP = 22;
 
-// 信息页：4 行读数。行距 66 让 30px 数值之间留出 36px 空隙，数字不会糊成一片；
-// 最后一行墨迹到 y≈379，正好让开 y=396 的底部提示。
-static const int16_t INFO_ROW_Y = 166;
-static const int16_t INFO_ROW_DY = 66;
-static const int16_t INFO_LABEL_X = 128;  // 标签左缘（y=166 处圆屏可用 x 从 10 起）
-static const int16_t INFO_VALUE_R = 338;  // 数值右缘（y=364 处圆屏可用到 x=426）
+// 主页：4 个读数排成 2×2 网格，每格「标签在上、数值在下」。
+//
+// 以前排成一列四行：标签贴左（x=128）、数值贴右（x=338），一行里中间 100px
+// 全是空的，读一行眼睛要横扫半个屏；而且四行从 y=166 排到 379，
+// 底部提示只能挤在 396 —— 最后一行和提示几乎贴在一起。
+//
+// 网格把「标签 / 数值」变成一组，四组落在圆心周围，圆屏的可用宽度随 y 变化
+// 也吃得更满：两列中心 157 / 309，最宽的「02:34:11」也只占 248~370，
+// 离两侧的弧形文字（x≈20 / x≈430）还有 50px 余量。
+// INFO_LABEL_DY / INFO_VALUE_DY 是「墨迹中心」相对锚点的偏移：标签在上、
+// 数值在下，两者中心相距 46px，视觉上是一组而不是两行。
+static const int16_t INFO_COL_X[2] = {157, 309};
+static const int16_t INFO_ROW_Y[2] = {208, 320};
+static const int16_t INFO_LABEL_DY = -26;
+static const int16_t INFO_VALUE_DY = 20;
 
 // ---------------- 配色（和媒体页同一套）----------------
 static const uint16_t COL_BG = UI_RGB565(0, 0, 0);
@@ -178,7 +187,7 @@ void HomeFace::begin(Arduino_GFX *panel, Arduino_Canvas *canvas, Battery *bat)
   _canvasGfx = canvas ? (Arduino_GFX *)canvas : panel;
   _bat = bat;
 
-  // 分页总数 = 信息页 1 页 + 每个功能各 1 页
+  // 分页总数 = 主页 1 页 + 每个功能各 1 页
   _pageCount = (int16_t)(1 + APP_COUNT);
 
   // 抗锯齿混合要直接写像素，只有 rotation 0 的 canvas 帧缓冲才是连续 RGB565
@@ -339,19 +348,39 @@ static void drawArcText(const CjkSurface &s, const CjkFont &font, const char *ut
   }
 }
 
-// 一行读数：标签（22px 灰）+ 数值（30px），两段按墨迹中心对齐到 rowY + dy
-void HomeFace::drawInfoRow(int16_t rowY, const char *label, const char *value,
-                           uint16_t valueColor, int16_t dy)
+// 沿圆边转进来的文字一边转、一边从黑里亮起来。
+// 旧页的文字是直接丢掉的（两页会撞在同一个圆环上），如果新页的字一上来就是全亮，
+// 那一帧看着像「文字跳到了下面」。190ms 只有 4~5 帧，从接近全黑起步才盖得住这个硬切。
+static uint16_t sweepColor(uint16_t base, float sweepDeg)
 {
-  const int16_t labelTop = (int16_t)(rowY + dy - textInkMid(FONT_BODY, label));
-  cjkDrawText(_surf, INFO_LABEL_X, labelTop, FONT_BODY, COL_DIM, label);
-
-  const int16_t valueTop = (int16_t)(rowY + dy - textInkMid(FONT_TITLE, value));
-  const int vw = cjkTextWidth(FONT_TITLE, value);
-  cjkDrawText(_surf, INFO_VALUE_R - vw, valueTop, FONT_TITLE, valueColor, value);
+  if (sweepDeg == 0.0f)
+    return base; // 已经到位：不额外算比例，省掉每帧几十次除法
+  float p = 1.0f - fabsf(sweepDeg) / ARC_SWEEP_DEG;
+  if (p < 0.0f)
+    p = 0.0f;
+  const uint8_t t = (uint8_t)(2.0f + 14.0f * p);
+  return (t >= 16) ? base : ui::dim565(base, t);
 }
 
-void HomeFace::drawInfoPage(int16_t dy)
+// 一格读数：标签（22px 灰）在上、数值（30px）在下，各自按墨迹中心对齐到锚点 + dy
+void HomeFace::drawInfoCell(int16_t col, int16_t row, const char *label, const char *value,
+                            uint16_t valueColor, int16_t dy)
+{
+  const int16_t cx = INFO_COL_X[col];
+  const int16_t cy = (int16_t)(INFO_ROW_Y[row] + dy);
+
+  // 标签和数值各自按实际字宽在列心居中：数值位数会变（"42 C" 65px /
+  // "02:34:11" 122px），定死一个 x 的话换个数就歪了
+  const int16_t labelTop = (int16_t)(cy + INFO_LABEL_DY - textInkMid(FONT_BODY, label));
+  cjkDrawText(_surf, cx - cjkTextWidth(FONT_BODY, label) / 2, labelTop, FONT_BODY, COL_DIM,
+              label);
+
+  const int16_t valueTop = (int16_t)(cy + INFO_VALUE_DY - textInkMid(FONT_TITLE, value));
+  cjkDrawText(_surf, cx - cjkTextWidth(FONT_TITLE, value) / 2, valueTop, FONT_TITLE, valueColor,
+              value);
+}
+
+void HomeFace::drawInfoPage(int16_t dy, float sweepDeg, bool labels)
 {
   drawCenteredAt(_surf, FONT_BODY, BRAND_Y, COL_DIMMER, "Orbis", dy);
 
@@ -365,27 +394,38 @@ void HomeFace::drawInfoPage(int16_t dy)
              (unsigned)((mv % 1000u) / 10u));
   else
     snprintf(buf, sizeof(buf), "--");
-  drawInfoRow(INFO_ROW_Y, "电池", buf, COL_TEXT, dy);
+  drawInfoCell(0, 0, "电池", buf, COL_TEXT, dy);
 
   // 已运行：millis() 只在复位时归零，一眼看出是不是刚重启过（也顺便当个秒表）
   const uint32_t up = millis() / 1000u;
   snprintf(buf, sizeof(buf), "%lu:%02lu:%02lu", (unsigned long)(up / 3600u),
            (unsigned long)((up / 60u) % 60u), (unsigned long)(up % 60u));
-  drawInfoRow((int16_t)(INFO_ROW_Y + INFO_ROW_DY), "运行", buf, COL_TEXT, dy);
+  drawInfoCell(1, 0, "运行", buf, COL_TEXT, dy);
 
   // 芯片温度：ESP32-S3 片内传感器，读数比环境高 10~20℃，只用来发现「烫了」。
   // 字体里没有 ℃ / °，所以单位只能写 ASCII 的 C
   const int tc = (int)(temperatureRead() + 0.5f);
   snprintf(buf, sizeof(buf), "%d C", tc);
-  drawInfoRow((int16_t)(INFO_ROW_Y + 2 * INFO_ROW_DY), "温度", buf,
-              tc >= 70 ? COL_WARN : COL_TEXT, dy);
+  drawInfoCell(0, 1, "温度", buf, tc >= 70 ? COL_WARN : COL_TEXT, dy);
 
   // 空闲堆：跑久了往下掉就是有泄漏，配合「运行」一起看
   snprintf(buf, sizeof(buf), "%lu KB", (unsigned long)(ESP.getFreeHeap() / 1024u));
-  drawInfoRow((int16_t)(INFO_ROW_Y + 3 * INFO_ROW_DY), "内存", buf, COL_TEXT, dy);
+  drawInfoCell(1, 1, "内存", buf, COL_TEXT, dy);
 
-  // 默认页要告诉人「功能在两边」：不写这句，第一次上电的人只会盯着数据看
-  drawCenteredAt(_surf, FONT_BODY, HINT_Y, COL_DIMMER, "滑动切换功能", dy);
+  // 两侧的页名：和功能页同一套排法（左列中心 180°、右列 0°，字底压在圆边上），
+  // 这样「主页」和「媒体 / Bloub / 设置」在翻页时是同一个视觉语汇 —— 翻到哪一页，
+  // 圆边上就写着哪一页。旧页滑走时文字直接丢掉，理由同 drawAppPage
+  if (labels)
+  {
+    drawArcText(_surf, FONT_TITLE, "主页", 180.0f, TITLE_SCALE, sweepDeg,
+                sweepColor(COL_TEXT, sweepDeg));
+    drawArcText(_surf, FONT_TITLE, "HOME", 0.0f, DESC_SCALE, -sweepDeg,
+                sweepColor(COL_DIM, sweepDeg));
+
+    // 默认页要告诉人「功能在两边」：不写这句，第一次上电的人只会盯着数据看
+    if (dy == 0)
+      drawCenteredAt(_surf, FONT_BODY, HINT_Y, COL_DIMMER, "滑动切换", 0);
+  }
 }
 
 void HomeFace::drawAppPage(int16_t appIndex, int16_t dy, float sweepDeg, bool labels)
@@ -417,19 +457,9 @@ void HomeFace::drawAppPage(int16_t appIndex, int16_t dy, float sweepDeg, bool la
   // 旧页滑走时把文字直接丢掉，反正它 190ms 就没了
   if (labels)
   {
-    // 一边沿圆边转、一边从黑里亮起来：旧页的文字是直接丢掉的（两页会撞在同一个圆环上），
-    // 如果新页的字一上来就是全亮，那一帧看着像「文字跳到了下面」。
-    // 190ms 只有 4~5 帧，从接近全黑起步才盖得住这个硬切。
-    uint8_t t = 16;
-    if (sweepDeg != 0.0f)
-    {
-      float p = 1.0f - fabsf(sweepDeg) / ARC_SWEEP_DEG;
-      if (p < 0.0f)
-        p = 0.0f;
-      t = (uint8_t)(2.0f + 14.0f * p);
-    }
-    const uint16_t nameCol = (t >= 16) ? COL_TEXT : ui::dim565(COL_TEXT, t);
-    const uint16_t descCol = (t >= 16) ? COL_DIM : ui::dim565(COL_DIM, t);
+    // 一边沿圆边转、一边从黑里亮起来（见 sweepColor）
+    const uint16_t nameCol = sweepColor(COL_TEXT, sweepDeg);
+    const uint16_t descCol = sweepColor(COL_DIM, sweepDeg);
 
     // 左列中心 180°、右列 0°；同一个 sweep 取反号，两边才会一起从本侧下方转上来
     drawArcText(_surf, FONT_TITLE, tile.name, 180.0f, TITLE_SCALE, sweepDeg, nameCol);
@@ -457,7 +487,7 @@ void HomeFace::drawDots(int16_t active)
 void HomeFace::drawPage(int16_t page, int16_t dy, float sweepDeg, bool labels)
 {
   if (page <= HOME_PAGE_INFO)
-    drawInfoPage(dy);
+    drawInfoPage(dy, sweepDeg, labels);
   else
     drawAppPage((int16_t)(page - HOME_PAGE_FIRST_APP), dy, sweepDeg, labels);
 }
@@ -628,17 +658,15 @@ void HomeFace::render()
 
 void HomeFace::swipe(int8_t dir)
 {
-  if (!_canvasGfx || _animating)
-    return;
+  if (!_canvasGfx || _animating || _pageCount <= 1)
+    return; // 只有一页时翻页没有意义（理论上不会发生：主页 + 至少一个功能）
 
-  const int16_t next = (int16_t)(_page + dir);
-  if (next < 0 || next >= _pageCount)
-  {
-    // 到头了：不做回弹。手指滑到边界时「什么都不发生」比弹一下更省事，
-    // 而且底部圆点已经说明了页数
-    Serial.printf("[UI] home 页边界 dir=%d page=%d/%d\n", dir, _page, _pageCount);
-    return;
-  }
+  // 循环翻页：最后一页再往上推绕回第一页，第一页往下拉退到最后一页。
+  // 手势永远有下一页可翻，所以「滑到头什么都不发生」那个分支没有了。
+  // 注意动画方向必须按 dir 记，不能靠比较两页大小 —— 绕回时 _animTo < _animFrom，
+  // 但整段动画仍然该往上走
+  _animDir = dir;
+  const int16_t next = (int16_t)((_page + dir + _pageCount) % _pageCount);
 
   _animFrom = _page;
   _animTo = next;
@@ -689,7 +717,9 @@ void HomeFace::tick()
     const float inv = 1.0f - k;
     k = 1.0f - inv * inv * inv;
 
-    const int16_t total = (int16_t)((_animTo > _animFrom) ? -SCREEN_H : SCREEN_H);
+    // 位移方向只认手势（_animDir）：循环翻页时 _animTo 可能比 _animFrom 小，
+    // 用它俩的大小关系判方向会在「最后一页 → 第一页」这一步把动画倒着放
+    const int16_t total = (int16_t)((_animDir > 0) ? -SCREEN_H : SCREEN_H);
     _off = (int16_t)((float)total * k);
     render();
     return;
@@ -706,7 +736,7 @@ void HomeFace::tick()
   if (!_bat)
     return;
 
-  // 信息页的「运行时长」每秒都在走，整页重绘一次。
+  // 主页的「运行时长」每秒都在走，整页重绘一次。
   // 40ms 推屏、1s 一次，占空比 4%，比再切一块局部脏区省事得多
   if (_page == HOME_PAGE_INFO)
   {
@@ -755,7 +785,7 @@ void HomeFace::tick()
 
 AppId HomeFace::onTouch(int16_t x, int16_t y)
 {
-  // 信息页没有可点的东西；滑动途中也别响应（手指还没离开屏幕）
+  // 主页没有可点的东西；滑动途中也别响应（手指还没离开屏幕）
   if (_page == HOME_PAGE_INFO || _off != 0)
     return APP_NONE;
 

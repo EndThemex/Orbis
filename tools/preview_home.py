@@ -11,7 +11,7 @@ numpy / Pillow（用 zlib 手写 PNG），机器上没装 Python 图像库也能
     python tools/preview_home.py --name home_off   # 换个输出文件名
     python tools/preview_home.py --batt 46:chg     # 顶部画成「充电中 46%」
     python tools/preview_home.py --page 1          # 第 1 个功能页（媒体），存成 home_app1.png
-    python tools/preview_home.py --page info       # 信息页（默认页），存成 home_info.png
+    python tools/preview_home.py --page info       # 主页（默认页，2×2 读数 + 侧边页名），存成 home_info.png
 
 注意：布局常量是 home_face.cpp 的一份拷贝，改布局时两边都要同步（否则预览会骗人）。
 """
@@ -29,11 +29,12 @@ SCREEN_R = 233
 BRAND_Y = 100
 HINT_Y = 396
 
-# 信息页的 4 行读数（home_face.cpp 的 INFO_ROW_Y / INFO_ROW_DY / INFO_LABEL_X / INFO_VALUE_R）
-INFO_ROW_Y = 166
-INFO_ROW_DY = 66
-INFO_LABEL_X = 128
-INFO_VALUE_R = 338
+# 主页（第 0 页）的 4 个读数排成 2×2 网格：标签在上、数值在下
+# （home_face.cpp 的 INFO_COL_X / INFO_ROW_Y / INFO_LABEL_DY / INFO_VALUE_DY）
+INFO_COL_X = (157, 309)
+INFO_ROW_Y = (208, 320)
+INFO_LABEL_DY = -26
+INFO_VALUE_DY = 20
 
 # 演示读数：固件里是 AXP2101 电压 / millis() / temperatureRead() / getFreeHeap()
 INFO_DEMO = [
@@ -432,23 +433,41 @@ def draw_gear(s, cx, cy, r, color):
             s.blend(x, y, color, coverage(min(top - d, d - hole)))
 
 
-def draw_info_row(s, row_y, label, value, value_col, body, title):
-    """一行读数：标签 22px 灰、数值 30px，两段都按墨迹中心对齐到 row_y。
+def draw_info_cell(s, col, row, label, value, value_col, body, title, dy=0):
+    """一格读数：标签（22px 灰）在上、数值（30px）在下，各自按字宽在列心居中。
 
-    和 home_face.cpp 的 drawInfoRow 同一口径 —— 用 ascent/2 对齐的话
+    和 home_face.cpp 的 drawInfoCell 同一口径 —— 用 ascent/2 对齐的话
     22px 和 30px 的字基线不一致，看着会一高一低。
     """
-    body.draw(s, INFO_LABEL_X, row_y - body.ink_mid(label), COL_DIM, label)
-    title.draw(s, INFO_VALUE_R - title.width(value), row_y - title.ink_mid(value),
+    cx = INFO_COL_X[col]
+    cy = INFO_ROW_Y[row] + dy
+    body.draw(s, cx - body.width(label) // 2, cy + INFO_LABEL_DY - body.ink_mid(label),
+              COL_DIM, label)
+    title.draw(s, cx - title.width(value) // 2, cy + INFO_VALUE_DY - title.ink_mid(value),
                value_col, value)
 
 
-def draw_info_page(s, body, title):
-    """第 0 页（默认）：品牌字 + 4 行读数 + 「功能在两边」的提示。"""
-    body.draw_centered(s, BRAND_Y, COL_DIMMER, "Orbis")
+def draw_info_page(s, body, title, dy=0, sweep=0.0, labels=True):
+    """第 0 页（默认）：品牌字 + 2×2 读数网格 + 两侧页名 + 滑动提示。
+
+    dy / sweep 是翻页中间帧（对应 home_face.cpp 的 drawInfoPage）：
+    品牌字和读数跟着 dy 竖着滑，两侧页名按 sweep 沿圆边转进来。
+    """
+    body.draw_centered(s, BRAND_Y + dy, COL_DIMMER, "Orbis")
     for i, (label, value) in enumerate(INFO_DEMO):
-        draw_info_row(s, INFO_ROW_Y + i * INFO_ROW_DY, label, value, COL_TEXT, body, title)
-    body.draw_centered(s, HINT_Y, COL_DIMMER, "滑动切换功能")
+        draw_info_cell(s, i % 2, i // 2, label, value, COL_TEXT, body, title, dy)
+
+    if not labels:
+        return
+    t = 16
+    if sweep != 0.0:
+        t = int(2.0 + 14.0 * max(0.0, 1.0 - abs(sweep) / ARC_SWEEP_DEG))
+    draw_arc_text(s, title, "主页", 180.0, TITLE_SCALE, sweep,
+                  COL_TEXT if t >= 16 else dim565(COL_TEXT, t))
+    draw_arc_text(s, title, "HOME", 0.0, DESC_SCALE, -sweep,
+                  COL_DIM if t >= 16 else dim565(COL_DIM, t))
+    if dy == 0:
+        body.draw_centered(s, HINT_Y, COL_DIMMER, "滑动切换")
 
 
 def draw_arc_text(s, font, text, center_deg, scale, sweep_deg, color):
@@ -599,7 +618,7 @@ def main():
     draw_battery(s, body, pct, charging, present, plugged)
 
     if args.page == "info":
-        draw_info_page(s, body, title)
+        draw_info_page(s, body, title, dy=args.dy, sweep=args.sweep)
         active = 0
     else:
         try:
