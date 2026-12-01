@@ -5,11 +5,14 @@
 
 #include "ams_client.h"
 #include "apps.h"
+#include "axp2101.h"
+#include "battery.h"
 #include "bloub_face.h"
 #include "board_pins.h"
 #include "config.h"
 #include "home_face.h"
 #include "media_face.h"
+#include "settings_face.h"
 
 // 显示
 static Arduino_DataBus *bus = nullptr;
@@ -17,9 +20,11 @@ static Arduino_CO5300 *gfx = nullptr;
 
 // 功能页 + AMS（AMS 一直在后台跑，主页也靠它显示连接状态）
 static AmsClient ams;
+static Battery battery;
 static HomeFace home;
 static MediaFace media;
 static BloubFace bloub;
+static SettingsFace settings;
 
 // 当前显示的功能页；APP_NONE 只用于「还没进过任何页面」的初始状态
 static AppId currentApp = APP_NONE;
@@ -43,38 +48,13 @@ static uint32_t bootDownMs = 0;
 static uint32_t lastBootPollMs = 0;
 static uint32_t lastBootClickMs = 0;
 
-// AXP2101 寄存器（只用 PWRKEY 边沿中断，够用且不引第三方库）
-#define AXP2101_REG_IC_TYPE 0x03
-#define AXP2101_REG_IRQ_EN1 0x41    // bit0 PWRKEY 正边沿 / bit1 负边沿 / bit3 短按
-#define AXP2101_REG_IRQ_ST1 0x49    // 与 IRQ_EN1 对应的状态寄存器
-#define AXP2101_PKEY_EDGE_MASK 0x03 // 正 / 负边沿
-#define AXP2101_PKEY_DOWN_MASK 0x01 // 按下（正）边沿，单击只数这一个
+// AXP2101 PWRKEY 中断（寄存器地址与读写封装在 axp2101.h，和 battery.cpp 共用）
+#define AXP_CLICK_EDGE_MASK 0x03   // 正 / 负边沿
+#define AXP_CLICK_DOWN_MASK 0x01   // 按下（正）边沿，单击只数这一个
 
 // PWR 键手势参数：双击息屏/亮屏，单击不响应，长按仍是 PMU 硬件关机
 #define PWR_DOUBLE_CLICK_MS 550 // 两击之间的最大间隔（含第一击按住的时间）
 #define PWR_CLICK_GUARD_MS 30   // 同一次按下被重复上报时的保护
-
-// ---- AXP2101 最小 I2C 访问 ----
-static bool pmuWriteReg(uint8_t reg, uint8_t val)
-{
-  Wire.beginTransmission(IIC_ADDR_AXP2101);
-  Wire.write(reg);
-  Wire.write(val);
-  return Wire.endTransmission() == 0;
-}
-
-static bool pmuReadRegs(uint8_t reg, uint8_t *buf, uint8_t len)
-{
-  Wire.beginTransmission(IIC_ADDR_AXP2101);
-  Wire.write(reg);
-  if (Wire.endTransmission(false) != 0)
-    return false;
-  if (Wire.requestFrom((uint8_t)IIC_ADDR_AXP2101, (uint8_t)len) != len)
-    return false;
-  for (uint8_t i = 0; i < len; i++)
-    buf[i] = Wire.read();
-  return true;
-}
 
 static void initDisplay()
 {
@@ -107,7 +87,7 @@ static Arduino_Canvas *createCanvas()
 }
 
 // ---------------- 功能页切换 ----------------
-// 两个页面共用同一块 canvas，各自进来第一件事就是整屏重绘，所以直接切就行。
+// 所有页面共用同一块 canvas，各自进来第一件事就是整屏重绘，所以直接切就行。
 // 切页时同步补画一帧：等下一次 loop 再画的话，屏幕会先黑一下/停在上一页几十毫秒。
 
 static void invalidateActive()
@@ -119,6 +99,9 @@ static void invalidateActive()
     break;
   case APP_BLOUB:
     bloub.invalidate();
+    break;
+  case APP_SETTINGS:
+    settings.invalidate();
     break;
   case APP_HOME:
   default:
@@ -136,6 +119,9 @@ static void tickActive()
     break;
   case APP_BLOUB:
     bloub.tick();
+    break;
+  case APP_SETTINGS:
+    settings.tick();
     break;
   case APP_HOME:
   default:
@@ -169,6 +155,12 @@ static void enterApp(AppId app)
   else if (prev == APP_MEDIA)
   {
     ams.suspend();
+  }
+  if (prev == APP_SETTINGS)
+  {
+    // 手指还按在滑块上时按 BOOT 走了：补一次结算，亮度照样落盘，
+    // 免得下次进来 _dragging 还是 true、第一下触摸就跳值
+    settings.onTouchRelease();
   }
 }
 
@@ -232,7 +224,8 @@ static void screenWake()
   // 息屏期间没跑 tick()，先在黑屏下补画一帧再恢复亮度，避免闪出旧画面
   invalidateActive();
   tickActive();
-  gfx->setBrightness(CLOCK_BRIGHTNESS);
+  // 恢复的是「设置页里调的亮度」，不是编译期的 CLOCK_BRIGHTNESS
+  gfx->setBrightness(settings.brightness());
   Serial.println("[PWR] screen on");
 }
 
@@ -245,41 +238,62 @@ static void pollTouch()
   int16_t x[1] = {0}, y[1] = {0};
   const uint8_t points = touch.getPoint(x, y, 1);
 
-  if (points > 0)
+  if (points == 0)
   {
-    // 只在按下的第一帧触发，避免长按连续发命令
-    if (!touchDown)
+    if (touchDown)
     {
-      touchDown = true;
-      if (!screenOn)
-      {
-        // 息屏时触摸只负责点亮，不再下发给界面
-        screenWake();
-        return;
-      }
-      // 主页：点中图标就进对应的功能页；功能页：自己处理按键
-      if (currentApp == APP_HOME)
-      {
-        const AppId hit = home.onTouch(x[0], y[0]);
-        Serial.printf("[TOUCH] down (%d,%d) pts=%u -> app %d\n", x[0], y[0], points, (int)hit);
-        enterApp(hit);
-      }
-      else if (currentApp == APP_BLOUB)
-      {
-        // 圆屏上点哪儿都算戳它一下，不必命中具体按钮
-        bloub.onTouch(x[0], y[0]);
-        Serial.printf("[TOUCH] down (%d,%d) pts=%u -> poke\n", x[0], y[0], points);
-      }
-      else
-      {
-        const bool hit = media.onTouch(x[0], y[0]);
-        Serial.printf("[TOUCH] down (%d,%d) pts=%u hit=%d\n", x[0], y[0], points, hit);
-      }
+      touchDown = false;
+      // 松手才结算：设置页的滑块就是靠这一下把亮度写进 NVS
+      if (currentApp == APP_SETTINGS)
+        settings.onTouchRelease();
     }
+    return;
   }
-  else
+
+  if (touchDown)
   {
-    touchDown = false;
+    // 按住不放：只有设置页的滑块关心「拖到哪儿了」，其他页面只在按下那一帧响应
+    if (currentApp == APP_SETTINGS)
+      settings.onTouchMove(x[0], y[0]);
+    return;
+  }
+
+  touchDown = true;
+  if (!screenOn)
+  {
+    // 息屏时触摸只负责点亮，不再下发给界面
+    screenWake();
+    return;
+  }
+
+  // 主页：点中图标就进对应的功能页；功能页：自己处理按键
+  switch (currentApp)
+  {
+  case APP_HOME:
+  {
+    const AppId hit = home.onTouch(x[0], y[0]);
+    Serial.printf("[TOUCH] down (%d,%d) pts=%u -> app %d\n", x[0], y[0], points, (int)hit);
+    enterApp(hit);
+    break;
+  }
+  case APP_BLOUB:
+    // 圆屏上点哪儿都算戳它一下，不必命中具体按钮
+    bloub.onTouch(x[0], y[0]);
+    Serial.printf("[TOUCH] down (%d,%d) pts=%u -> poke\n", x[0], y[0], points);
+    break;
+  case APP_SETTINGS:
+  {
+    const bool hit = settings.onTouch(x[0], y[0]);
+    Serial.printf("[TOUCH] down (%d,%d) pts=%u slider=%d\n", x[0], y[0], points, hit);
+    break;
+  }
+  case APP_MEDIA:
+  default:
+  {
+    const bool hit = media.onTouch(x[0], y[0]);
+    Serial.printf("[TOUCH] down (%d,%d) pts=%u hit=%d\n", x[0], y[0], points, hit);
+    break;
+  }
   }
 }
 
@@ -336,7 +350,7 @@ static void pollBootButton()
 static void initPmu()
 {
   uint8_t id = 0;
-  if (!pmuReadRegs(AXP2101_REG_IC_TYPE, &id, 1))
+  if (!axp::readRegs(AXP_REG_IC_TYPE, &id, 1))
   {
     Serial.println("[PMU] AXP2101 无响应，PWR 键不可用");
     return;
@@ -345,16 +359,16 @@ static void initPmu()
 
   // 打开 PWRKEY 正/负边沿中断，状态寄存器才会锁存按键事件
   uint8_t en = 0;
-  if (pmuReadRegs(AXP2101_REG_IRQ_EN1, &en, 1))
-    pmuWriteReg(AXP2101_REG_IRQ_EN1, en | AXP2101_PKEY_EDGE_MASK);
+  if (axp::readRegs(AXP_REG_IRQ_EN1, &en, 1))
+    axp::write(AXP_REG_IRQ_EN1, (uint8_t)(en | AXP_CLICK_EDGE_MASK));
 
   // 清掉上电过程中残留的中断，避免一开机就误判一次按键
   uint8_t st[3] = {0};
-  if (pmuReadRegs(AXP2101_REG_IRQ_ST1 - 1, st, 3))
+  if (axp::readRegs(AXP_REG_IRQ_ST1 - 1, st, 3))
   {
-    pmuWriteReg(AXP2101_REG_IRQ_ST1 - 1, st[0]);
-    pmuWriteReg(AXP2101_REG_IRQ_ST1, st[1]);
-    pmuWriteReg(AXP2101_REG_IRQ_ST1 + 1, st[2]);
+    axp::write(AXP_REG_IRQ_ST1 - 1, st[0]);
+    axp::write(AXP_REG_IRQ_ST1, st[1]);
+    axp::write(AXP_REG_IRQ_ST1 + 1, st[2]);
   }
   pmuOk = true;
 }
@@ -369,13 +383,13 @@ static void pollPowerKey()
   lastPwrPollMs = millis();
 
   uint8_t st = 0;
-  if (!pmuReadRegs(AXP2101_REG_IRQ_ST1, &st, 1))
+  if (!axp::readRegs(AXP_REG_IRQ_ST1, &st, 1))
     return;
-  if (!(st & AXP2101_PKEY_EDGE_MASK))
+  if (!(st & AXP_CLICK_EDGE_MASK))
     return;
-  pmuWriteReg(AXP2101_REG_IRQ_ST1, st); // 写 1 清中断
+  axp::write(AXP_REG_IRQ_ST1, st); // 写 1 清中断
 
-  if (!(st & AXP2101_PKEY_DOWN_MASK))
+  if (!(st & AXP_CLICK_DOWN_MASK))
     return; // 松开边沿不计入手势
 
   const uint32_t now = millis();
@@ -404,11 +418,13 @@ void setup()
   initDisplay();
   Arduino_Canvas *canvas = createCanvas();
 
-  home.begin(gfx, canvas);
+  home.begin(gfx, canvas, &battery);
   media.begin(gfx, canvas, &ams);
   bloub.begin(gfx, canvas);
+  settings.begin(gfx, canvas); // 放在 initDisplay 之后：它会把 NVS 里的亮度写回面板
   initTouch();
   initPmu();
+  battery.begin();   // 跟在 initPmu 后面：同样走 Wire，且要在主页第一帧之前采样
   initBootButton();
 
   // 不在这里 ams.begin()：BLE 由 enterApp(APP_MEDIA) 按需拉起
@@ -421,6 +437,7 @@ void loop()
   // 主页期间不跑 AMS（蓝牙没启动/已挂起），省掉每轮的状态机开销
   if (currentApp == APP_MEDIA)
     ams.loop();
+  battery.poll(); // 内部 2s 限流，主页的电量图标靠它刷新
   pollPowerKey();
   pollBootButton();
   pollTouch();

@@ -82,6 +82,15 @@ static const float AUTO_FIRST_MIN = 4.0f;
 static const float AUTO_FIRST_MAX = 9.0f;
 static const bool AUTO_SWITCH = true;   // 关掉就退回「只响应戳屏」
 
+// ---------------- 表情自动轮换 ----------------
+// 表情是「心情」不是「动作」，节奏该比动画慢一个数量级：动画 4~10s 动一次，
+// 换表情 6~14s 一次。再快就显得急躁，像在抽搐而不是在「有情绪」。
+static const float EXPR_IDLE_MIN = 6.0f;
+static const float EXPR_IDLE_MAX = 14.0f;
+// 两张表情之间滑过去的时间。比动画的形变（0.3~0.55s）略长：眼睛的形状
+// 变化幅度大（0.186 → 0.45 的圆眼），走太快会像闪了一下。
+static const float EXPR_BLEND = 0.75f;
+
 // 想确认一帧到底花在哪：改成 1，串口每 30 帧打一行 avg / max（微秒）
 #define BLOUB_PROFILE 0
 
@@ -285,6 +294,7 @@ static void setBase(BloubPose &p)
   p.eyes[0].w = p.eyes[1].w = EYE_W;
   p.eyes[0].h = p.eyes[1].h = EYE_H;
   p.eyes[0].open = p.eyes[1].open = 1.0f;
+  p.eyes[0].tilt = p.eyes[1].tilt = 0.0f;
   p.eyeAlpha = 1.0f;
   p.dotCount = 0;
   p.hasNotif = false;
@@ -298,18 +308,41 @@ static void setBase(BloubPose &p)
 // yaw / roll 给 0，两眼同宽、竖直、以屏幕中线左右对称。
 // pitch 留 +4°，把眼位抬到水平中线以上 —— 眼睛正好落在圆心会显得有点呆（像被钉住），
 // 抬一点才像一张脸。4° ≈ 直径的 5%（15px），再大就开始"往上看"了。
-// （REST_* 仍然留着给 wink / egg 那些「还当球在」的状态用）
+// （下面 poseLook 还在用这三个值当基准。）
 static const float IDLE_YAW = 0.0f;
 static const float IDLE_PITCH = 4.0f;
 static const float IDLE_ROLL = 0.0f;
 
-static void poseIdle(BloubPose &p, float t)
+// ============================================================
+// 表情
+//
+// 和下面的动画是两条线：动画改的是**身体轮廓**，表情只改**眼睛**。
+// 一张表情就是一组数（头的朝向 / 间距 / 每只眼的宽高、倾斜、睁开），
+// 把它们写进姿势就完事 —— 不碰轮廓，所以纯黑底上不需要画任何东西。
+//
+// 过渡用两条曲线之间逐项线性插值 + ease-out，和动画之间用的是同一条，
+// 所以「换表情」和「换动画」看起来是同一个物种的动作。
+// ============================================================
+
+// 两张表情之间按 k 插值写进姿势（a == b 时就是直接赋值）
+static void applyExpression(BloubPose &p, const BloubExpression &a, const BloubExpression &b,
+                            float k)
 {
-  (void)t;
-  setBase(p);
-  p.yaw = IDLE_YAW;
-  p.pitch = IDLE_PITCH;
-  p.roll = IDLE_ROLL;
+  const float u = 1.0f - k;
+  p.yaw = a.yaw * u + b.yaw * k;
+  p.pitch = a.pitch * u + b.pitch * k;
+  p.roll = a.roll * u + b.roll * k;
+  p.split = a.split * u + b.split * k;
+
+  p.eyes[0].w = a.w0 * u + b.w0 * k;
+  p.eyes[0].h = a.h0 * u + b.h0 * k;
+  p.eyes[0].tilt = a.t0 * u + b.t0 * k;
+  p.eyes[0].open = a.o0 * u + b.o0 * k;
+
+  p.eyes[1].w = a.w1 * u + b.w1 * k;
+  p.eyes[1].h = a.h1 * u + b.h1 * k;
+  p.eyes[1].tilt = a.t1 * u + b.t1 * k;
+  p.eyes[1].open = a.o1 * u + b.o1 * k;
 }
 
 static void poseWink(BloubPose &p, float t)
@@ -510,6 +543,7 @@ static void blendPose(BloubPose &out, const BloubPose &a, const BloubPose &b, fl
     out.eyes[i].w = a.eyes[i].w + (b.eyes[i].w - a.eyes[i].w) * t;
     out.eyes[i].h = a.eyes[i].h + (b.eyes[i].h - a.eyes[i].h) * t;
     out.eyes[i].open = a.eyes[i].open + (b.eyes[i].open - a.eyes[i].open) * t;
+    out.eyes[i].tilt = a.eyes[i].tilt + (b.eyes[i].tilt - a.eyes[i].tilt) * t;
   }
   out.eyeAlpha = a.eyeAlpha + (b.eyeAlpha - a.eyeAlpha) * t;
 
@@ -570,6 +604,9 @@ void BloubFace::begin(Arduino_GFX *panel, Arduino_Canvas *canvas)
   // 随机序列每次上电都不一样：硬件随机数起种，再掺一点开机时刻的抖动
   // （刚上电时 esp_random() 的熵还不高，单独用会出现每次开机同一串）
   _rng = (esp_random() ^ micros() ^ 0x9E3779B9u) | 1u;
+  // 上电先随机挑一张脸当起点（不过场：第一帧就该是稳定的表情）
+  _expr = (uint8_t)(nextRand() % BLOUB_EXPRESSION_COUNT);
+  startExpression(_expr, 0.0f, true);
   armIdle(0.0f, true);
 }
 
@@ -584,6 +621,8 @@ void BloubFace::invalidate()
   _blinkHideT0 = -100.0f;
   _lastDirty = {0, 0, -1, -1};
   _forceDraw = true;
+  // 进来换一张新脸：每次进页面都是同一张会显得呆
+  startExpression(pickRandomExpression(), 0.0f, true);
   // 注意这里传 0 而不是 now：_t0 刚被设成 now，tick() 里的 t 是相对量，
   // 混进绝对时间会让待机计时永远差 50 亿秒（也就是永远不触发）
   armIdle(0.0f, true);     // 刚进页面多等一会儿，别一进去就动
@@ -629,6 +668,24 @@ uint8_t BloubFace::pickRandomReaction()
   if (n == 0)                   // 理论上到不了（wink/wide/look/notify 一定在池子里）
     return _lastReaction == 0xFF ? 0 : _lastReaction;
   return pool[nextRand() % n];
+}
+
+// 换一张表情。instant = 不做过场（进页面时用：第一帧就该是稳定的脸）
+void BloubFace::startExpression(uint8_t idx, float t, bool instant)
+{
+  _exprFrom = instant ? idx : _expr;
+  _expr = idx;
+  _exprT0 = t;
+  _exprWait = EXPR_IDLE_MIN + (EXPR_IDLE_MAX - EXPR_IDLE_MIN) * randUnit(nextRand());
+}
+
+// 随机挑一张，避开现在这张（连着两次同一张表情等于没换）
+uint8_t BloubFace::pickRandomExpression()
+{
+  if (BLOUB_EXPRESSION_COUNT < 2)
+    return 0;
+  const uint8_t v = (uint8_t)(nextRand() % (BLOUB_EXPRESSION_COUNT - 1));
+  return (uint8_t)(v >= _expr ? v + 1 : v);
 }
 
 // 开始一次反应：戳屏和自动切换都走这里，保证两条路径的行为完全一致
@@ -690,6 +747,10 @@ void BloubFace::tick()
     armIdle(t);                  // 演完重新排一次，保证两段反应之间留出空档
   }
 
+  // 表情是「心情」，节奏比动画慢；正在演动画时不换，免得抢戏
+  if (!_reacting && t - _exprT0 > _exprWait)
+    startExpression(pickRandomExpression(), t);
+
   // 待机够久了就自己换一个。放在画之前：这一帧就能看见新反应的第一下
   if (AUTO_SWITCH && !_reacting && t - _idleT0 > _idleWait)
     startReaction(pickRandomReaction(), t);
@@ -721,7 +782,7 @@ void BloubFace::composePose(BloubPose &out, float t) const
   if (_reacting)
     REACTIONS[_reaction].fn(out, t - _reactT0);
   else
-    poseIdle(out, t);
+    composeIdle(out, t);
 
   if (_morphDur > 0.0f)
   {
@@ -732,6 +793,22 @@ void BloubFace::composePose(BloubPose &out, float t) const
       blendPose(out, _from, target, easeOutQuint(m));
     }
   }
+}
+
+// 待机 = 一张表情 + 那点「活着」（视线漂移 / 眨眼，见 applyLiveliness）
+void BloubFace::composeIdle(BloubPose &out, float t) const
+{
+  setBase(out);
+
+  const BloubExpression &to = BLOUB_EXPRESSIONS[_expr];
+  if (_exprFrom == _expr)
+  {
+    applyExpression(out, to, to, 1.0f);
+    return;
+  }
+  // 换表情的过渡：从上一张滑到这一张
+  const float k = easeOutCubic(clampf((t - _exprT0) / EXPR_BLEND));
+  applyExpression(out, BLOUB_EXPRESSIONS[_exprFrom], to, k);
 }
 
 // 待机的那点「活着」：视线漂移 + 眨眼（呼吸幅度量下来只有 0.5%，
@@ -1350,7 +1427,19 @@ void BloubFace::renderFrame(bool full)
                            f[2] * ca + right[2] * sa};
       const float er[3] = {right[0] * ca - f[0] * sa, right[1] * ca - f[1] * sa,
                            right[2] * ca - f[2] * sa};
-      const float frame[6] = {ef[0], ef[1], er[0], er[1], down[0], down[1]};
+
+      // 这只眼自己的倾斜：在切平面内绕视线轴把 (er, down) 转一下，正 = 上端向右。
+      // 这是原版里专门为表情加的一根杠杆 —— 只有头的 roll 的话，两只眼睛只能
+      // 朝同一侧倒；而愤怒要「上端向中间收拢」、悲伤要「上端向外撇开」，
+      // 是镜像的，单靠 roll 永远做不出来。
+      const float ta = p.eyes[e].tilt * DEG;
+      const float tc = cosf(ta), ts = sinf(ta);
+      const float er2[3] = {er[0] * tc + down[0] * ts, er[1] * tc + down[1] * ts,
+                            er[2] * tc + down[2] * ts};
+      const float dn2[3] = {down[0] * tc - er[0] * ts, down[1] * tc - er[1] * ts,
+                            down[2] * tc - er[2] * ts};
+
+      const float frame[6] = {ef[0], ef[1], er2[0], er2[1], dn2[0], dn2[1]};
       drawEye(frame, p.eyes[e].w, p.eyes[e].h, p.eyes[e].open, p.eyeAlpha);
     }
   }

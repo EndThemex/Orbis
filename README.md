@@ -1,11 +1,13 @@
 # Orbis
 
 Waveshare **ESP32-S3-Touch-AMOLED-1.75**（466×466 CO5300 QSPI 圆屏）上的 Arduino / PlatformIO 工程。
-当前进度：**v0.4 主页 + 媒体遥控 + Bloub 小墨点** —— 开机先进主页（功能选择），点图标进入对应功能页；
+当前进度：**v0.6 主页 + 媒体遥控 + Bloub 小墨点 + 设置（屏幕亮度）+ 电量指示** —— 开机先进主页（功能选择），点图标进入对应功能页；
 **蓝牙只在媒体页里启动**（主页不广播、不连手机），媒体页走 Apple Media Service（AMS），
 显示 iPhone 正在播放的歌名/歌手/专辑/进度，点屏幕控制上一首 / 播放暂停 / 下一首；
 **单击 BOOT 键退回主页**（顺带停广播并断开），**双击 PWR 键亮灭屏**（单击不响应，长按仍关机）。
-第二个功能页 **Bloub** 是纯黑底上的一双会眨的眼睛（AMOLED 不发光的那部分等于不存在），戳一下换一个反应。
+主页顶部居中常驻**电量图标 + 百分比**（读 AXP2101 的电池 ADC / 电量计），充电时变青色并呼吸、低电量变琥珀色。
+第二个功能页 **Bloub** 是纯黑底上的一双会眨的眼睛（AMOLED 不发光的那部分等于不存在）：16 张表情自动轮换，戳一下演一个动画。
+第三个功能页 **设置** 只有一项：拖动滑块调屏幕亮度（实时生效、松手才存 NVS，重启保持）。
 旧的模拟表盘代码仍在仓库里但 `main.cpp` 已不引用。
 
 ## 硬件
@@ -27,12 +29,15 @@ platformio.ini          # 平台 / Flash / PSRAM / 依赖
 include/board_pins.h    # 官方引脚定义（含 BOOT 键 GPIO0）
 include/config.h        # WiFi、时区、NTP、亮度、BLE 设备名、触摸校准
 src/main.cpp            # 启动、功能页路由（主页 / 媒体页 / Bloub）、屏幕开关、BOOT 键、主循环
-src/home_face.h/.cpp    # 主页：功能图标网格、连接状态行、点选进入
+src/home_face.h/.cpp    # 主页：功能图标网格、顶部电量指示、点选进入
 src/apps.h              # 功能（App）枚举表，加新功能从这里开始
-src/ui_draw.h           # 覆盖率抗锯齿几何 + 居中文字 + 音符图标（两个页面共用）
+src/battery.h/.cpp      # 电池状态：AXP2101 电池 ADC / 电量计 / 充电方向，2s 轮询一次
+src/axp2101.h           # AXP2101 最小 I2C 读写 + 用到的寄存器地址（main / battery 共用）
+src/ui_draw.h           # 覆盖率抗锯齿几何 + 居中文字 + 音符 / 齿轮 / 圆角矩形 / 调暗
 src/media_face.h/.cpp   # 媒体页绘制（布局常量、圆环、按钮）
-src/bloub_face.h/.cpp   # Bloub 页：9 个姿势、扫描线填充、球面眼睛、轨道环
-src/bloub_data.h        # Bloub 的测量数据（3 个轮廓 + 6 条轨道环），Python 预览也读它
+src/bloub_face.h/.cpp   # Bloub 页：16 张表情 + 9 个动画、扫描线填充、球面眼睛、轨道环
+src/settings_face.h/.cpp # 设置页：亮度滑块（拖动实时生效，松手写 NVS）
+src/bloub_data.h        # Bloub 的数据（3 个轮廓 + 6 条轨道环 + 16 张表情），预览也读它
 src/ams_client.h/.cpp   # BLE + AMS 协议（配对、Remote Command、播放信息解析）
 src/cjk_font.h/.cpp     # 2bpp 灰阶点阵字体渲染 + RGB565 alpha 混合
 src/font_title_30.cpp   # 30px 标题字体（10711 字形，2bpp，约 2.2MB 位图）
@@ -42,14 +47,16 @@ src/clock_face.h/.cpp   # 旧表盘（main.cpp 未引用，仅保留几何代码
 tools/gen_font.py       # 字体生成脚本（FreeType 灰阶 → 2bpp 打包成 .cpp）
 tools/preview_face.py   # 不开硬件、离线渲染媒体页预览图（核对布局/抗锯齿）
 tools/preview_home.py   # 不开硬件、离线渲染主页预览图（纯标准库，不依赖 numpy/Pillow）
-tools/preview_bloub.py  # 不开硬件、离线渲染 Bloub（九宫格总览 / 单帧大图）
+tools/preview_settings.py # 同上，渲染设置页（复用 preview_home 的渲染原语）
+tools/preview_bloub.py  # 不开硬件、离线渲染 Bloub（动画总览 / 16 张表情总览 / 单帧大图）
 docs/                   # 预览图与巡检资料
 ```
 
 ## 用法
 
 1. 一般只需改 `include/config.h`：`BLE_DEVICE_NAME`（iPhone 蓝牙列表里显示的名字）、
-   `CLOCK_BRIGHTNESS`、触摸校准三项（`TOUCH_SWAP_XY` / `TOUCH_MIRROR_X` / `TOUCH_MIRROR_Y`）。
+   `CLOCK_BRIGHTNESS`（**只在 NVS 里还没有存过亮度时**当默认值用，平时在设置页里调）、
+   触摸校准三项（`TOUCH_SWAP_XY` / `TOUCH_MIRROR_X` / `TOUCH_MIRROR_Y`）。
    `WIFI_*` / NTP 是旧表盘用到的，媒体页不联网。
 2. 编译：`pio run`
 3. 烧录：`pio run -t upload`（默认 `upload_speed = 921600`，失败可降到 460800）
@@ -59,6 +66,7 @@ docs/                   # 预览图与巡检资料
 同时把 BLE 拉起来开始广播；在 iPhone 的「设置 → 蓝牙」里选 `Orbis`，若弹出配对码，屏幕会用 52px 数字显示
 （`在 iPhone 上输入此配对码`），配对完成后显示当前播放，点屏幕底部三个圆钮控制上一首 / 播放暂停 / 下一首；
 **单击 BOOT 键随时退回主页**（退出时停广播并断开 iPhone；黑屏时按 BOOT 只点亮屏幕，不切页），**双击 PWR 键亮灭屏**。
+点主页的「设置」图标进亮度页，拖动滑块调屏幕亮度（松手存 NVS，重启保持）。
 
 串口正常输出（主页 + 进媒体页）：
 
@@ -69,25 +77,60 @@ docs/                   # 预览图与巡检资料
 [I2C] found: 0x34 0x51 0x5A ...
 [TOUCH] CST9217 ready, ...
 [PMU] AXP2101 online, IC type=0x4A
+[SET] brightness 170 (default)
+[BATT] battery 3987mV 74% (plugged=0 charging=0)
 [UI] enter app 0
 [TOUCH] down (233,214) pts=1 -> app 1
 [UI] enter app 1
 [AMS] advertising as "Orbis"
 ...
+[BATT] 4121mV 83% plugged=1 charging=1 dir=1 chg=2
+...
 [UI] BOOT click -> home
 [UI] enter app 0
 [AMS] suspended, advertising stopped
+
+[UI] enter app 3
+[TOUCH] down (300,280) pts=1 slider=1
+[SET] brightness 128 saved
 ```
 
 > 注意日志顺序：开机只有 `[UI] enter app 0`（主页），不会出现 `[AMS] advertising`；
 > 点了媒体图标才看到 `[AMS] advertising as "Orbis"`。退到主页时先画主页、再 `suspended`。
+> `[BATT]` 那行只在**状态真的变了**（接入 / 插电 / 充电方向 / 百分比）时才打，不是每 2s 一条。
 
 ## 主页（开机首屏）
 
 ![主页](docs/media_home.png)
 
-开机先落到主页，选功能再进去；任何功能页里单击 **BOOT** 都退回主页。主页是**完全静态**的一页：
-不启动蓝牙、不显示连接状态、没有动画，只在「切进来」和「息屏唤醒」时各画一帧。
+开机先落到主页，选功能再进去；任何功能页里单击 **BOOT** 都退回主页。主页**不启动蓝牙、不显示连接状态**，
+只在「切进来」和「息屏唤醒」时整屏画一帧；之后唯一的动态内容就是顶部的电量指示（见下）。
+
+### 顶部电量指示
+
+| 状态 | 外观 |
+|---|---|
+| 正常放电 | 次级灰的电池图标 + 百分比，图标内是电量条（8% 时只剩一小截） |
+| 正在充电 | 描边和百分比变青色，图标里改画白色闪电，亮度 50%↔100% 每 100ms 一步地呼吸 |
+| 充满 / 插着电但没在充 | 同上，但闪电常亮（PMU 报「充满」时充电方向位是待机，不再呼吸） |
+| ≤15% | 图标和数字变琥珀色（`COL_WARN`，和媒体页告警同一支颜色） |
+| 没接电池（纯 USB 开发板） | 只留一圈极淡的轮廓，不显示假数字 |
+
+- 数据来自 `src/battery.cpp`：`STATUS1` 的 bit3 看电池是否接入、`STATUS2` 的 bit7:5 看充放电方向
+  （1 充电 / 2 放电 / 0 待机）、`0x34/0x35` 是 13bit 电池电压（1mV/LSB）、`0xA4` 是 PMU 电量计。
+- 百分比优先用电量计（`0xA4` 落在 1~100 时直接采信，带载时比电压准）；电量计还没学出曲线时
+  （它需要走完一次完整充放）退回按电压插值，表在 `battery.cpp` 的 `LUT_MV / LUT_PCT`。
+- 电压过一阶滤波（`(_mv*3 + raw)/4`），否则 ADC 抖动会让电量档位来回跳；
+  但**只有 present / plugged / charging / percent 变化才 `revision()++`**，界面靠它决定重绘。
+- 轮询 2s 一次，`loop()` 里无条件调 `Battery::poll()`（内部限流），息屏期间照样采，
+  唤醒时整屏重画就直接是新值。
+- **重绘只推那一小块**：`BATT_BOX`（126×31）先在 canvas 帧缓冲里擦掉重画，再用
+  `draw16bitRGBBitmap` 推 7.6KB。整屏 flush 是 434KB≈40ms，充电呼吸时每秒 10 帧根本推不起。
+- 布局上这一块在 y=56~86、x=170~295：整组以圆心列 x=233 居中，最宽的一格是「100%」
+  （59px）+ 间距 8 + 图标 37 = 104px，x 只到 181~285，框再各留 10px 余量。
+- 百分比按**墨迹**而不是行框和图标对齐：数字的墨迹只占行顶下方 7~24 那 17px，用
+  `ascent/2` 居中会整体偏低 4px（图标看着比数字沉一截）。`textInkMid()` 取首末墨迹的中点，
+  再把 `yTop` 反推成「墨迹中心 = 图标中心」。
 
 ### 蓝牙按需启动
 
@@ -111,17 +154,22 @@ docs/                   # 预览图与巡检资料
 
 | 内容 | 位置 | 字体 / 样式 |
 |---|---|---|
-| 外圈（和媒体页同一圈，切页时容器连续） | r=224–230 | — |
+| 电量图标 + 百分比（顶部居中） | 图标中心 y=72，整组以 x=233 居中 | FONT_BODY 22px，平时和品牌字同灰 |
 | 品牌字「Orbis」 | y=100 | FONT_BODY 22px，次级灰 |
-| 功能图标（圆形底 r=76 + 强调色图标） | 中心 (233, 214) | 音符图标 scale=17 |
+| 功能图标（圆形底 + 强调色图标） | 中心 (233, 214)，横向摊开 | 三个功能时 r=58、间距 134 |
 | 功能名 | y=296 | FONT_TITLE 30px |
-| 一句话说明 | y=336 | FONT_BODY 22px，次级灰 |
+| 一句话说明 | y=336 | FONT_BODY 22px，次级灰，**最多 5 个字** |
 | 底部提示「轻触图标进入」 | y=396 | FONT_BODY 22px，更次一级灰 |
 
-- 图标按 `APPS[]` 的条数自动横向摊开（`TILE_GAP = 168`，只有一条时正好居中），
-  文字各自跟图标居中，所以将来加第二个功能不用重排版面。
+- **主页不画外圈**：AMOLED 上黑色就是不发光，屏幕那条物理圆边本身就是边界；
+  少画一条 r≈227 的灰环，黑底也更彻底（媒体页仍有它自己的环，那圈是进度环的底）。
+- 图标按 `APPS[]` 的条数自动横向摊开，文字各自跟图标居中。
+- **图标尺寸随条数收放**：两个功能时 `TILE_R = 76 / TILE_GAP = 168`（原来那版的大图标）；
+  三个功能收到 `58 / 134`。不收会出事 —— 一排三格摊开后最外侧的说明文字，
+  左缘落在 x≈44，而 y≈364 那行屏幕的可用半宽只剩约 192px（x 从 41 起），
+  六字说明（132px 宽）会被圆屏的弧削掉第一笔。所以三个功能的说明都压到 4~5 个字。
 - 命中半径比图标大 12px（`TILE_HIT_PAD`），圆屏上用拇指点不容易点空。
-- 主页没有动画也没有轮询：`tick()` 只在 `invalidate()`（切进来 / 息屏唤醒）之后画一帧就返回，
+- `tick()` 默认什么都不做：只有 `invalidate()`（切进来 / 息屏唤醒）或电池状态 / 充电动画需要时才画；
   不持有 `AmsClient`，所以主页期间 CPU 基本只有 10~20ms 一次的按键和触摸轮询。
 
 ### 加一个新功能（三步）
@@ -159,6 +207,56 @@ docs/                   # 预览图与巡检资料
   （另有 16s 超长按强切，由 `REG 0x10 bit2` 控制，默认关闭。）
 - 息屏只是 `setBrightness(0)`（AMOLED 不发光即全黑），唤醒前先 `invalidate()` + 补一帧再恢复亮度。
 - 状态里没有「待机超时自动息屏」，只有明确的双击才会黑屏。
+
+## 设置页
+
+![设置页](docs/settings.png)
+
+主页第三个图标进来（齿轮）。目前只有一项：**屏幕亮度**。
+
+### 操作
+
+| 动作 | 结果 |
+|---|---|
+| 在滑块横带上按下 | 旋钮立刻吸到手指的横坐标，面板当场改亮度 |
+| 按住左右拖 | 实时跟随（只跟横坐标，手指上下飘不影响数值） |
+| 松手 | 把亮度写进 NVS（`orbis/bright`），重启后还是这个值 |
+| 单击 BOOT | 回主页（和别的功能页一样） |
+
+### 亮度模型
+
+- 范围 **20~255**：AMOLED 写 0 就是全黑，真调到 0 之后连设置页自己都看不见、调不回来，
+  所以下限锁在 20。百分比按 `brightness*100/255` 显示，最低那档写的是「8%」。
+- 默认值取 `CLOCK_BRIGHTNESS`（170），**只在 NVS 里还没存过**的时候用；之后每次开机先读 NVS。
+- 息屏唤醒恢复的也是这里的值（`main.cpp` 的 `screenWake()` 调 `settings.brightness()`），
+  不再是编译期常量 —— 否则调暗以后双击 PWR 亮屏会突然跳回 170。
+- 只在**松手**时落盘：拖动时每秒几十次触点，一次一写会把 flash 写坏。
+
+### 布局（圆心 233,233，常量在 `src/settings_face.cpp` 顶部）
+
+| 内容 | 位置 | 字体 / 样式 |
+|---|---|---|
+| 标题「设置」 | y=66 | FONT_TITLE 30px |
+| 亮度百分比 | y=124 | FONT_TITLE 30px，主文字色 |
+| 太阳（随亮度变大变亮） | 中心 (233,196)，r=17~34 | 强调色 `dim565` 从 t=5 到 t=16 |
+| 滑块 | 轨道 y=276、x=136~330（半高 5 的胶囊），旋钮 r=15 | 已填充段强调色，旋钮近白 |
+| 轨道两端小太阳 | x=100 / 366，r=9 / 13 | 左暗右亮，暗示「往右更亮」 |
+| 「拖动滑块调节亮度」/「单击 BOOT 返回」 | y=338 / 380 | FONT_BODY 22px，两档灰 |
+
+- 拖动时只重画三块脏区（数字 96×39、太阳 78×75、滑块 292×49），各自推一次，合计约 48KB；
+  整屏 flush 是 434KB ≈ 40ms，拖动会明显发涩。
+- 三块脏区必须互不重叠（数字底边 160 / 太阳 162~236 / 滑块顶边 252），
+  否则后画的那块会把前一块的边缘擦掉。
+- **脏区的左边界和宽度都必须是偶数**（QSPI 按 16bit 打包像素）：奇起点 / 奇宽的窗口会整体差
+  半个像素，而每行起点依赖上一行结束位置，误差逐行累加 —— 第一版太阳块写成 x=195 / 宽 77，
+  实机上整颗太阳被拉成一道斜条。`flushBox()` 里现在有 `x0 &= ~1; x1 |= 1` 的兜底对齐
+  （媒体页的 `flushRect()` 同样处理）。
+- 滑块的可点区域是一条 ±34px 的横带（`TRACK_HIT_V`），不是 10px 的轨道本身 ——
+  圆屏上拇指很难正好落在细条上。
+- 太阳的光线是 8 个三角形（`fillTriangleAA`）：`ui_draw.h` 里只有竖立胶囊，
+  绕一圈的光线只能自己摆三角形。
+- `main.cpp` 的 `pollTouch()` 因此比原来多两条路径：按住不放时把坐标喂给
+  `settings.onTouchMove()`，松手时调 `settings.onTouchRelease()`（别的页面仍然只在按下那一帧响应）。
 
 ## 媒体页
 
@@ -210,6 +308,9 @@ docs/                   # 预览图与巡检资料
    - `coverage(d)`：把「到边缘的距离」映射成 0–16 的 1/16 覆盖率，`d>=0.5` 直接覆盖、`d<=-0.5` 跳过。
    - `fillCircleAA` / `strokeCircleAA`：圆形按半径距离算覆盖率；细环用 `width=1.0`。
    - `fillCapsuleAA`：竖立的胶囊（两端半圆 + 中间直边），主页 Bloub 图标的竖瞳用它。
+   - `fillRoundRectAA` / `strokeRoundRectAA`：圆角矩形（SDF 取「内部为正」，和上面几个函数口径一致），
+     主页顶部的电池图标用它 —— 描边直接算「外轮廓 / 内轮廓两条距离取小」，
+     比「填一块再拿底色掏洞」干净，四角不会漏出描边色的毛刺。
    - `fillTriangleAA`：三条有向边的距离取最小值（`edgeDist`），对角线自然获得抗锯齿。
    - `fillRect` / `drawCentered` / `drawNoteIcon`：铺底色、居中一行字、音符图标（主页媒体图标与媒体页空状态同一份）。
    - `paintRingRect` + `ringSpanC`（在 `media_face.cpp`，进度环专用）：**按行先算环带 x 区间**
@@ -252,10 +353,24 @@ python tools/preview_face.py --title 想你的夜 --artist 周杰伦 --progress 
 python tools/preview_home.py                    # 输出到 .screenshots/media_home.png
 python tools/preview_home.py --out docs         # README 里的主页图
 python tools/preview_home.py --name home_draft  # 换一个输出文件名，方便对比两版布局
+python tools/preview_home.py --batt 46:chg      # 顶部画成「充电中 46%」
+                                                # 另有 100:full（插电已充满）/ 8（低电量）/ off（没接电池）
 ```
 
 它里面的常量和 `home_face.cpp` 同样是两份拷贝（`BRAND_Y` / `TILE_Y` / `TILE_R` / `TILE_GAP` /
-`NAME_Y` / `DESC_Y` / `HINT_Y`，以及 `APPS[]` 的图标类型和 scale），改主页布局时两边一起改。
+`NAME_Y` / `DESC_Y` / `HINT_Y` / `BATT_*`，以及 `APPS[]` 的图标类型和 scale），改主页布局时两边一起改。
+
+设置页也有自己的预览脚本（直接 import `preview_home.py` 的渲染原语，不再抄一份几何算法）：
+
+```bash
+python tools/preview_settings.py                     # 输出到 .screenshots/settings.png
+python tools/preview_settings.py --out docs          # README 里的设置页图
+python tools/preview_settings.py --brightness 20     # 亮度下限那档（太阳最小最暗）
+python tools/preview_settings.py --brightness 255    # 最亮那档（太阳最大最亮）
+```
+
+> 主页不画外圈之后，预览图里圆屏外那一圈深灰（`COL_BEZEL`）是**脚本自己补的**，
+> 只为让人看出「这是块圆屏」；设备上那里不发光，什么都没有。
 
 ## AMS（Apple Media Service）要点
 
@@ -289,19 +404,48 @@ python tools/preview_home.py --name home_draft  # 换一个输出文件名，方
 形象来自 [jeremy-prt/bloub](https://github.com/jeremy-prt/bloub)（MIT）：**一个填充的团块 + 两只
 眼睛**，没有别的。原版是网页上的 SVG，这里按同一套测量数据在圆屏上重画了一遍。
 
+### 两套东西：表情 / 动画
+
+原项目里有**两件互不相干的事**，这里照同样的分法，别混：
+
+- **表情（16 张）**：**只靠眼睛**。头的朝向、两眼间距、胶囊的宽高、每只眼**自己**的倾斜角、
+  睁开程度。身体一个像素都不画 —— 所以纯黑屏幕上天然成立，只有眼睛在发光。
+- **动画（9 个）**：身体在变形（蛋形 / 六边形 / 三个点 / 小球 / 三角 + 轨道环），
+  眼睛跟着身体走。每个动画带自己从视频里量出来的脸，**不套表情**（原版也只让待机套表情）。
+
+![16 张表情](docs/bloub_expressions.png)
+
 ### 操作
 
 | 动作 | 结果 |
 |---|---|
-| 进入页面 | 从待机开始：眨眼（1.9~4.6s 一次，偶尔双眨）+ 视线漂移 |
-| 轻触屏幕任意位置 | 戳一下，按固定顺序换一个反应，做完回待机 |
+| 进入页面 | 从待机开始：随机一张表情 + 眨眼（1.9~4.6s 一次，偶尔双眨）+ 视线漂移 |
+| 待机时 | 每 6~14s **自动换一张**表情（不会连着两张一样），过渡 0.75s |
+| 轻触屏幕任意位置 | 演一个动画，做完回待机，**表情不变** |
 | 单击 BOOT | 回主页 |
 
-反应顺序（固定，不用随机，行为可复现）：
+动画顺序（固定，不用随机，行为可复现）：
 眨眼 → 瞪大眼 → 张望 → 通知（蓝点）→ 轨道（彩色环）。
 
-蛋形 / 六边形 / 思考三点 / 休眠小球这四个状态的**内容就是轮廓本身**，在纯黑底上看不见，
+蛋形 / 六边形 / 思考三点 / 休眠小球这四个动画的**内容就是轮廓本身**，在纯黑底上看不见，
 所以默认跳过（见下面的 `COL_INK`）；把身体改成非黑就会自动加回轮换里。
+
+### 表情表（`src/bloub_data.h` 的 `BLOUB_EXPRESSIONS`）
+
+| 表情 | 关键参数 | 表情 | 关键参数 |
+|---|---|---|---|
+| `neutre` 中性 | 基准 | `effraye` 惊吓 | 大眼 0.4×0.6，间距拉到 20.5° |
+| `attentif` 专注 | 略大略前倾 | `mefiant` 狐疑 | 大小眼 0.4 / 0.15 |
+| `surpris` 惊讶 | 圆眼 0.45×0.47 | `confus` 困惑 | 倾斜 **−18 / +14**，大小眼 |
+| `excite` 兴奋 | 倾斜 **−10 / +10** | `curieux` 好奇 | 倾斜 **−8 / −8**（同侧）+ 歪头 15° |
+| `heureux` 开心 | 眯成弧，倾斜 **+14 / −14** | `fier` 得意 | 横缝，倾斜 **+18 / −18** |
+| `hilare` 大笑 | 更扁，倾斜 **+20 / −20** | `timide` 害羞 | 眼小 0.17×0.3、低头、间距收窄 |
+| `colere` 生气 | 倾斜 **+30 / −30**（上端向中间收） | `blase` 无聊 | 横缝 0.3×0.12，视线瞥向 −22° |
+| `triste` 难过 | 倾斜 **−28 / +28**（上端向外撇） | `somnolent` 困 | `open 0.42` 半闭，不用倾斜 |
+
+**`tilt` 是本地以前缺的那根杠杆**（`BloubEyeCfg::tilt`）。没有它，两只眼睛只能被头的
+`roll` 甩向同一侧；而生气要「上端向中间收拢」、难过要「上端向外撇开」，是**镜像**的，
+单靠 `roll` 永远做不出来。它作用在球面切平面**之后**：绕视线轴把 `(er, down)` 这对基向量转一下。
 
 ### 和原版的三处差别（都是有意的）
 
@@ -310,7 +454,7 @@ python tools/preview_home.py --name home_draft  # 换一个输出文件名，方
    也不需要任何开关。所以屏幕上看不到轮廓，只有眼睛（和装饰）在亮。
 2. **白眼睛**：原版是黑身体上挖出来的洞（洞里透纸色）。现在背景是黑的，洞里透出来什么都没有，
    所以直接把眼睛画白；透视、倾斜、眨眼压扁这些还是原版那套球面投影算出来的。
-3. **只留适合当表的状态**，动画序列改成「戳一下换一个」，没搬原版的时间线编辑器。
+3. **表情自动轮换 + 动画按住戳**，没搬原版那个时间线编辑器。
 
 > 想看得见轮廓（暗处能看出蛋形、六边形、思考的三个点）就把 `bloub_face.cpp` 里的
 > `COL_INK` 从 `UI_RGB565(0,0,0)` 改成 `UI_RGB565(10,10,12)`：轮廓渲染、眼睛按轮廓裁剪、
@@ -335,9 +479,11 @@ python tools/preview_home.py --name home_draft  # 换一个输出文件名，方
 ### 不开硬件看效果
 
 ```bash
-python tools/preview_bloub.py                        # 九宫格总览 → .screenshots/
-python tools/preview_bloub.py --state orbit --t 1.2  # 单帧大图
-python tools/preview_bloub.py --out docs             # README 用图
+python tools/preview_bloub.py                           # 动画总览 → .screenshots/
+python tools/preview_bloub.py --board expr             # 16 张表情总览（4x4）
+python tools/preview_bloub.py --state idle --expr triste  # 单张表情大图
+python tools/preview_bloub.py --state orbit --t 1.2    # 单个动画的单帧大图
+python tools/preview_bloub.py --out docs               # README 用图
 ```
 
 脚本和固件**共用** `src/bloub_data.h` 里的轮廓/轨道环数据（不再有「两份拷贝」的坑），
@@ -373,12 +519,16 @@ python tools/preview_bloub.py --out docs             # README 用图
 
 - Flash 预算吃紧：字体位图已占 3.5MB / 6.4MB app 分区（固件约 4.9MB）。再往上堆内容前，
   先考虑换单 app 分区表（`board_build.partitions`）或缩减 `gen_font.py` 的字符集。
-- 亮度固定 170，呼吸感/对比度还没调；面板支持 `gfx->setContrast(CO5300_LowContrast~HighContrast)`
+- 亮度可以在设置页里调（20~255，存 NVS，重启保持），但**只有这一项设置**；对比度还没动，
+  面板支持 `gfx->setContrast(CO5300_LowContrast~HighContrast)`
   （WCE 寄存器，提升对比度，深色背景上文字更利），需要时在 `initDisplay()` 里加一行。
 - 息屏只关亮度（`setBrightness(0)`），没有进 sleep；后续可接 AXP2101 降功耗 + 抬腕/触摸唤醒。
-- 主页现在有「媒体」和「Bloub」两个功能（`APPS[]` 两条，`TILE_GAP=168` 横向摊开）；
-  再加功能仍然只是往 `APPS[]` 添一行。主页暂时不显示时间（固件里没有 RTC/NTP 数据源，
-  以前表盘用的 WiFi 校时流程已经不在 `main.cpp` 里了）。
+- 电量指示只在主页。媒体页 / Bloub 页没有电池图标 —— 那两页是全屏绘制 + 自己的局部刷新节奏，
+  加图标要各自维护一块脏区，暂时没做。另外 AXP2101 的 `0xA4` 电量计要**走完一次完整充放**
+  才学得准，之前按电压插值兜底，所以新板子前几天的百分比只能当参考。
+- 主页现在有「媒体」「Bloub」「设置」三个功能（`APPS[]` 三条，`TILE_GAP=134` 横向摊开）；
+  再加第四个就得重新收尺寸（一排四格在 466px 圆屏上已经要塞到 r≈45、说明文字只剩 4 个字）。
+  主页暂时不显示时间（固件里没有 RTC/NTP 数据源，以前表盘用的 WiFi 校时流程已经不在 `main.cpp` 里了）。
 - BOOT 长按还没有绑定动作（例如进配网 / 恢复出厂），`pollBootButton()` 里 `held > 900` 的分支就是留的钩子。
 - 回主页只做「停广播 + 断开」，BLE 协议栈仍保持初始化（省 RAM 的角度看不是最省的，但比反复
   `deinit()/init()` 稳）。真要彻底关射频，在 `AmsClient::suspend()` 里加 `esp_bt_controller_disable()`，

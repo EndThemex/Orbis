@@ -116,6 +116,78 @@ inline void fillCapsuleAA(const CjkSurface &s, int16_t cx, int16_t cy, int16_t h
   }
 }
 
+// 圆角矩形的有向距离（像素中心到轮廓，内部为正）：四角按圆弧算，直边按到边界的距离算。
+// 用浮点半宽 / 半高，电池图标那种 34x20 的小件也能做亚像素调整。
+// 注意：常见的 SDF 写法（min(max(qx,qy),0) + length(max(q,0)) - r）是「内部为负」，
+// 这里取反成内部为正，和其他 AA 函数（给的是「到边缘的距离」且正值在内部）保持一致。
+inline float roundRectDist(float px, float py, float cx, float cy, float hw, float hh, float r)
+{
+  const float qx = fabsf(px - cx) - (hw - r);
+  const float qy = fabsf(py - cy) - (hh - r);
+  const float ax = qx > 0.0f ? qx : 0.0f;
+  const float ay = qy > 0.0f ? qy : 0.0f;
+  const float m = qx > qy ? qx : qy;
+  return r - ((m > 0.0f ? 0.0f : m) + sqrtf(ax * ax + ay * ay));
+}
+
+inline void fillRoundRectAA(const CjkSurface &s, float cx, float cy, float hw, float hh, float r,
+                            uint16_t color)
+{
+  if (r > hw)
+    r = hw;
+  if (r > hh)
+    r = hh;
+  if (r < 0.0f)
+    r = 0.0f;
+  const int16_t xa = (int16_t)floorf(cx - hw - 1.0f), xb = (int16_t)ceilf(cx + hw + 1.0f);
+  const int16_t ya = (int16_t)floorf(cy - hh - 1.0f), yb = (int16_t)ceilf(cy + hh + 1.0f);
+  for (int16_t y = ya; y <= yb; y++)
+  {
+    const float py = y + 0.5f;
+    for (int16_t x = xa; x <= xb; x++)
+    {
+      const float d = roundRectDist(x + 0.5f, py, cx, cy, hw, hh, r);
+      if (d <= -0.5f)
+        continue;
+      cjkBlendPixel(s, x, y, color, coverage(d));
+    }
+  }
+}
+
+// 圆角矩形描边：直接算「外轮廓 / 内轮廓」两条距离取最小值，
+// 比「先填整块再拿底色掏一个洞」干净 —— 后者在四角会漏出一点描边色的毛刺。
+inline void strokeRoundRectAA(const CjkSurface &s, float cx, float cy, float hw, float hh,
+                              float r, float width, uint16_t color)
+{
+  const float half = width * 0.5f;
+  const float ohw = hw + half, ohh = hh + half;
+  const float ihw = hw - half, ihh = hh - half;
+  if (ihw <= 0.0f || ihh <= 0.0f)
+  {
+    fillRoundRectAA(s, cx, cy, hw, hh, r, color);
+    return;
+  }
+  const float ir = r - half > 0.0f ? r - half : 0.0f;
+  const int16_t xa = (int16_t)floorf(cx - ohw - 1.0f), xb = (int16_t)ceilf(cx + ohw + 1.0f);
+  const int16_t ya = (int16_t)floorf(cy - ohh - 1.0f), yb = (int16_t)ceilf(cy + ohh + 1.0f);
+  for (int16_t y = ya; y <= yb; y++)
+  {
+    const float py = y + 0.5f;
+    for (int16_t x = xa; x <= xb; x++)
+    {
+      const float px = x + 0.5f;
+      const float dOut = roundRectDist(px, py, cx, cy, ohw, ohh, r + half);
+      if (dOut <= -0.5f)
+        continue;
+      const float dIn = roundRectDist(px, py, cx, cy, ihw, ihh, ir);
+      const float d = fminf(dOut, -dIn);
+      if (d <= -0.5f)
+        continue;
+      cjkBlendPixel(s, x, y, color, coverage(d));
+    }
+  }
+}
+
 // 圆环描边：中心半径 r、线宽 width（width = 1.0 就是 1px 细线）
 inline void strokeCircleAA(const CjkSurface &s, int16_t cx, int16_t cy, float r,
                            float width, uint16_t color)
@@ -169,6 +241,49 @@ inline void fillTriangleAA(const CjkSurface &s, int16_t x0, int16_t y0, int16_t 
       if (d <= -0.5f)
         continue;
       cjkBlendPixel(s, x, y, color, coverage(d));
+    }
+  }
+}
+
+// RGB565 往黑色压暗：t=16 原色，t=8 大约是半亮（充电呼吸 / 太阳图标用）
+inline uint16_t dim565(uint16_t c, uint8_t t)
+{
+  const uint16_t r = (uint16_t)(((c >> 11) & 0x1F) * t / 16);
+  const uint16_t g = (uint16_t)(((c >> 5) & 0x3F) * t / 16);
+  const uint16_t b = (uint16_t)((c & 0x1F) * t / 16);
+  return (uint16_t)((r << 11) | (g << 5) | b);
+}
+
+// 齿轮（主页「设置」图标）：齿根圆 + 8 个平顶齿 + 中间挖孔，一次像素遍历算完。
+// 齿的包络用 cos(8θ) 平滑映射，齿顶 / 齿根之间的斜面自带渐变，
+// 径向再用覆盖率混合 —— 这个尺寸（r≈26）下不会出现台阶。
+// 没有走「画一个圆再贴几条矩形齿」的路子：那需要旋转矩形，而这里只有轴向胶囊。
+inline void drawGearIcon(const CjkSurface &s, int16_t cx, int16_t cy, float r, uint16_t color)
+{
+  const float root = r * 0.74f;
+  const float hole = r * 0.32f;
+  const float span = r - root;
+  const int16_t ext = (int16_t)ceilf(r + 0.5f);
+  for (int16_t y = cy - ext; y <= cy + ext; y++)
+  {
+    const float dy = y + 0.5f - cy;
+    for (int16_t x = cx - ext; x <= cx + ext; x++)
+    {
+      const float dx = x + 0.5f - cx;
+      const float d = sqrtf(dx * dx + dy * dy);
+      if (d > r + 0.5f)
+        continue;
+      const float e = cosf(atan2f(dy, dx) * 8.0f);
+      // 0.15~0.70 之间线性过渡，两边各自削平 —— 齿顶和齿根都是平的，不是花瓣
+      float k = (e - 0.15f) * 1.82f;
+      if (k < 0.0f)
+        k = 0.0f;
+      else if (k > 1.0f)
+        k = 1.0f;
+      const float top = root + span * k;
+      if (d > top + 0.5f)
+        continue;
+      cjkBlendPixel(s, x, y, color, coverage(fminf(top - d, d - hole)));
     }
   }
 }

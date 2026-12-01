@@ -100,7 +100,14 @@ def load_data(path):
         nums = [n.rstrip("f") for n in re.findall(r"-?\d+\.\d+f?", line)]
         if len(nums) == 11:
             rings.append(tuple(float(n) for n in nums))
-    return profiles, rings
+
+    # 表情表：一行一张，{ "id", yaw, pitch, roll, split, w0,h0,t0,o0, w1,h1,t1,o1 }
+    exprs = []
+    for m in re.finditer(r'\{"(\w+)",([^}]*)\}', src):
+        nums = [float(n.rstrip("f")) for n in re.findall(r"-?\d+\.\d+f?", m.group(2))]
+        if len(nums) == 12:
+            exprs.append((m.group(1),) + tuple(nums))
+    return profiles, rings, exprs
 
 
 # ---------------- 帧缓冲 ----------------
@@ -258,8 +265,13 @@ def spin(u, v, angle):
             (v[0] * c - u[0] * s, v[1] * c - u[1] * s, v[2] * c - u[2] * s))
 
 
-def eye_frames(gaze, split):
-    """原版 face.ts 的 eyePoses()：头转到哪，两只眼就跟着在球面上转。"""
+def eye_frames(gaze, split, tilts=(0.0, 0.0)):
+    """原版 face.ts 的 eyePoses()：头转到哪，两只眼就跟着在球面上转。
+
+    tilts 是**每只眼自己的**倾斜（度，正 = 胶囊上端向右）。它作用在切平面
+    *之后*：绕视线轴把 (er, down) 这对基向量转一下。没有它，两只眼只能被头的
+    roll 甩向同一侧，愤怒（上端收拢）和悲伤（上端撇开）就做不出来。
+    """
     yaw, pitch, roll = (math.radians(a) for a in gaze)
     f, right, down = (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)
     f, right = spin(f, right, yaw)
@@ -267,12 +279,13 @@ def eye_frames(gaze, split):
     right, down = spin(right, down, roll)
 
     out = []
-    for side in (-1, 1):
+    for idx, side in enumerate((-1, 1)):
         ef, er = spin(f, right, math.radians(split * side))
+        er, dn = spin(er, down, math.radians(tilts[idx]))
         out.append({
             "x": ef[0], "y": ef[1],
             "a": er[0], "b": er[1],
-            "c": down[0], "d": down[1],
+            "c": dn[0], "d": dn[1],
             "depth": ef[2],
         })
     return out
@@ -406,11 +419,19 @@ def dot_pulse(t, index):
 
 IDLE_YAW, IDLE_PITCH, IDLE_ROLL = 0.0, 4.0, 0.0
 
+# 当前表情下标（由 --expr 指定）。表情**只动眼睛**：头朝向 / 间距 / 宽高 /
+# 每只眼的倾斜 / 睁开程度，一个像素的轮廓都不碰。
+EXPRESSIONS = []
+EXPR = 0
+
 
 def pose_idle(profiles, rings, t):
-    # 球看不见了，待机就正对镜头：yaw/roll 0，两眼同宽、竖直、左右对称；
-    # pitch +4° 把眼位抬到中线以上（正好落在圆心会显得呆）
-    return base(profiles, gaze=(IDLE_YAW, IDLE_PITCH, IDLE_ROLL), base_face=True)
+    # 待机 = 一张表情。球看不见了，所以正对镜头：yaw/roll 0、pitch +4°
+    # （抬到中线以上，正好落在圆心会显得呆）
+    (_id, yaw, pitch, roll, split,
+     w0, h0, t0, o0, w1, h1, t1, o1) = EXPRESSIONS[EXPR]
+    return base(profiles, gaze=(yaw, pitch, roll), split=split,
+                eyes=[(w0, h0, o0, t0), (w1, h1, o1, t1)], base_face=True)
 
 
 def pose_wink(profiles, rings, t):
@@ -526,6 +547,11 @@ STATES = {
 REACTIONS = ["wink", "wide", "thinking", "notify", "egg", "hexagon", "sleep", "orbit"]
 
 
+def eye4(e):
+    """眼睛统一成 (宽, 高, 睁开, 倾斜)：动画只给前三项，表情给全四项。"""
+    return (e[0], e[1], e[2], e[3] if len(e) > 3 else 0.0)
+
+
 def blend_pose(a, b, t):
     radii = [x + (y - x) * t for x, y in zip(a["sil"]["radii"], b["sil"]["radii"])]
     drot = b["sil"]["rot"] - a["sil"]["rot"]
@@ -538,8 +564,8 @@ def blend_pose(a, b, t):
            "cx": a["sil"]["cx"] + (b["sil"]["cx"] - a["sil"]["cx"]) * t,
            "cy": a["sil"]["cy"] + (b["sil"]["cy"] - a["sil"]["cy"]) * t}
     gaze = tuple(x + (y - x) * t for x, y in zip(a["gaze"], b["gaze"]))
-    eyes = [(aw + (bw - aw) * t, ah + (bh - ah) * t, ao + (bo - ao) * t)
-            for (aw, ah, ao), (bw, bh, bo) in zip(a["eyes"], b["eyes"])]
+    eyes = [tuple(x + (y - x) * t for x, y in zip(eye4(aa), eye4(bb)))
+            for aa, bb in zip(a["eyes"], b["eyes"])]
     return {
         "sil": sil,
         "gaze": gaze,
@@ -647,8 +673,9 @@ def render_frame(s, state, t, profiles, rings):
         fill_disc(s, px, py, nr * scale, COL_NOTIF)     # 蓝点
 
     if pose["eye_alpha"] > 0.02:
-        frames = eye_frames(gaze, pose["split"])
-        for fr, (w, h, op) in zip(frames, pose["eyes"]):
+        eyes = [eye4(e) for e in pose["eyes"]]
+        frames = eye_frames(gaze, pose["split"], [e[3] for e in eyes])
+        for fr, (w, h, op, _tl) in zip(frames, eyes):
             draw_eye(s, fr, w, h, lid * op, COL_EYE, pose["eye_alpha"])
     return pose
 
@@ -723,16 +750,49 @@ VIEWS = [("idle", 1.0), ("look", 0.9), ("wink", 0.8),
          ("wide", 0.8), ("notify", 0.9), ("orbit", 1.2)]
 
 
+def expr_index(name):
+    """--expr 既收名字也收下标。"""
+    if name.lstrip("-").isdigit():
+        return int(name) % len(EXPRESSIONS)
+    for i, e in enumerate(EXPRESSIONS):
+        if e[0] == name:
+            return i
+    raise SystemExit("没有这个表情：%s（可选：%s）"
+                     % (name, ", ".join(e[0] for e in EXPRESSIONS)))
+
+
+def grid(cells, cols, out_path):
+    """把若干张 466x466 缩成 233x233 拼成一张板。"""
+    cell, gap = SCREEN_W // 2, 2
+    rows = (len(cells) + cols - 1) // cols
+    W = cols * cell + (cols + 1) * gap
+    H = rows * cell + (rows + 1) * gap
+    sheet = [rgb565(24, 28, 34)] * (W * H)
+    for idx, fb in enumerate(cells):
+        small, sw = downsample(fb, 2)
+        ox = gap + (idx % cols) * (cell + gap)
+        oy = gap + (idx // cols) * (cell + gap)
+        for y in range(sw):
+            row = (oy + y) * W + ox
+            sheet[row:row + sw] = small[y * sw:(y + 1) * sw]
+    save_png(out_path, W, H, sheet)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=".screenshots")
     ap.add_argument("--name", default="bloub_board")
     ap.add_argument("--state", default=None, help="只渲染一个状态（大图）")
+    ap.add_argument("--expr", default="neutre", help="表情名或下标（作用于 idle）")
     ap.add_argument("--t", type=float, default=1.0)
+    ap.add_argument("--board", default="mix", choices=["mix", "expr"],
+                    help="混排总览 / 16 张表情总览")
     args = ap.parse_args()
 
+    global EXPRESSIONS, EXPR
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    profiles, rings = load_data(os.path.join(here, "src", "bloub_data.h"))
+    profiles, rings, EXPRESSIONS = load_data(os.path.join(here, "src", "bloub_data.h"))
+    EXPR = expr_index(args.expr)
     os.makedirs(os.path.join(here, args.out), exist_ok=True)
 
     if args.state:
@@ -743,24 +803,26 @@ def main():
         print(path)
         return
 
-    # 九宫格总览：每格 233px（2x 降采样），带 2px 间隔
-    cell, gap = SCREEN_W // 2, 2
-    cols = 3
-    rows = (len(VIEWS) + cols - 1) // cols
-    W = cols * cell + (cols + 1) * gap
-    H = rows * cell + (rows + 1) * gap
-    sheet = [rgb565(24, 28, 34)] * (W * H)
-    for idx, (state, t) in enumerate(VIEWS):
+    if args.board == "expr":
+        cells = []
+        for i in range(len(EXPRESSIONS)):
+            EXPR = i
+            s = Surface()
+            render_frame(s, "idle", 1.0, profiles, rings)
+            cells.append(s.fb)
+        path = os.path.join(here, args.out, args.name + ".png")
+        grid(cells, 4, path)
+        print(path)
+        return
+
+    EXPR = expr_index(args.expr)
+    cells = []
+    for state, t in VIEWS:
         s = Surface()
         render_frame(s, state, t, profiles, rings)
-        small, sw = downsample(s.fb, 2)
-        ox = gap + (idx % cols) * (cell + gap)
-        oy = gap + (idx // cols) * (cell + gap)
-        for y in range(sw):
-            row = (oy + y) * W + ox
-            sheet[row:row + sw] = small[y * sw:(y + 1) * sw]
+        cells.append(s.fb)
     path = os.path.join(here, args.out, args.name + ".png")
-    save_png(path, W, H, sheet)
+    grid(cells, 3, path)
     print(path)
 
 
