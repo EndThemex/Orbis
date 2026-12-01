@@ -153,13 +153,19 @@ void cjkDrawGlyph(const CjkSurface &surf, const CjkFont &font, const CjkGlyph *g
   drawGlyph(surf, penX, yTop, font, color, glyph);
 }
 
+// 取一行内某 x 的覆盖率（不做越界检查，调用方保证在字形内）
+static inline float covRaw(const uint8_t *row, int x)
+{
+  const uint8_t b = row[x >> 2];
+  return (float)COVERAGE[(b >> (6 - 2 * (x & 3))) & 0x03];
+}
+
 // 取字形位图某点的覆盖率（越界按 0），旋转绘制做双线性采样用
 static float covAt(const uint8_t *bits, int stride, const CjkGlyph *g, int x, int y)
 {
   if (x < 0 || y < 0 || x >= g->w || y >= g->h)
     return 0.0f;
-  const uint8_t b = bits[(size_t)y * stride + (x >> 2)];
-  return (float)COVERAGE[(b >> (6 - 2 * (x & 3))) & 0x03];
+  return covRaw(bits + (size_t)y * stride, x);
 }
 
 // 旋转 + 缩放绘制：逐目标像素做「屏 → 字形局部」的逆变换，再双线性采样覆盖率。
@@ -215,10 +221,25 @@ void cjkDrawGlyphRotated(const CjkSurface &surf, const CjkFont &font, const CjkG
       const int iy = (int)ly;
       const float fx = lx - (float)ix;
       const float fy = ly - (float)iy;
-      const float c00 = covAt(bits, stride, g, ix, iy);
-      const float c10 = covAt(bits, stride, g, ix + 1, iy);
-      const float c01 = covAt(bits, stride, g, ix, iy + 1);
-      const float c11 = covAt(bits, stride, g, ix + 1, iy + 1);
+      float c00, c10, c01, c11;
+      if (ix >= 0 && iy >= 0 && ix + 1 < g->w && iy + 1 < g->h)
+      {
+        // 四邻域全在字形内：免掉逐次越界判断。整帧 95% 以上的采样点走这条路
+        const uint8_t *r0 = bits + (size_t)iy * stride;
+        const uint8_t *r1 = r0 + stride;
+        c00 = covRaw(r0, ix);
+        c10 = covRaw(r0, ix + 1);
+        c01 = covRaw(r1, ix);
+        c11 = covRaw(r1, ix + 1);
+      }
+      else
+      {
+        // 边缘上的点：四邻域可能越界，按 0 处理
+        c00 = covAt(bits, stride, g, ix, iy);
+        c10 = covAt(bits, stride, g, ix + 1, iy);
+        c01 = covAt(bits, stride, g, ix, iy + 1);
+        c11 = covAt(bits, stride, g, ix + 1, iy + 1);
+      }
       const float top = c00 + (c10 - c00) * fx;
       const float bot = c01 + (c11 - c01) * fx;
       const uint8_t cov = (uint8_t)(top + (bot - top) * fy + 0.5f);

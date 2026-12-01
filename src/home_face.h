@@ -93,6 +93,10 @@ private:
   // 分页圆点：固定不动，不属于任何一页
   void drawDots(int16_t active);
 
+  // 把一个功能图标（圆底 + 描边 + 墨水图形）预渲染进 sprite。
+  // 翻页时图标每帧都换位置，实时算一遍抗锯齿圆太贵（见 drawAppPage 的注释）
+  void renderTileSprite(int16_t appIndex);
+
   Arduino_GFX *_panel = nullptr;      // 真实面板（局部推屏用）
   Arduino_GFX *_canvasGfx = nullptr;  // 实际绘制目标（画布或面板）
   Arduino_Canvas *_canvas = nullptr;
@@ -100,9 +104,15 @@ private:
 
   Battery *_bat = nullptr;
   uint16_t *_stage = nullptr;   // 局部推屏的暂存：按行拷成连续位图再推
+  uint16_t *_tiles = nullptr;   // 功能图标 sprite：APP_COUNT 块 164×164，PSRAM
   uint32_t _batRev = 0;         // 已经画出来的电池状态版本
   uint32_t _pulseStep = 0xFFFFFFFFu; // 充电呼吸动画当前走到了第几步
   uint32_t _lastSec = 0;        // 信息页上次刷新的秒（运行时长每秒都在变）
+
+  // 帧耗时统计（每次翻页结束在串口打一行均值）
+  uint32_t _profDrawUs = 0;
+  uint32_t _profFlushUs = 0;
+  uint16_t _profFrames = 0;
 
   // 分页状态：_off != 0 时正在翻页，_animFrom 是起点页、_animTo 是目标页，
   // 目标页的起始纵向位移是 _toDy0（+466 从下面进来 / -466 从上面进来）

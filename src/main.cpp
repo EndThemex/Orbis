@@ -16,6 +16,7 @@
 #include "home_face.h"
 #include "media_face.h"
 #include "settings_face.h"
+#include "te_sync.h"
 
 // 显示
 static Arduino_DataBus *bus = nullptr;
@@ -92,6 +93,11 @@ static void initDisplay()
     Serial.println("[LCD] CO5300 init FAILED, 检查排线/供电");
   else
     Serial.printf("[LCD] CO5300 ready %dx%d\n", gfx->width(), gfx->height());
+
+  // 打开面板的 TE 输出（0x35）：推屏前等 GPIO13 的上升沿消撕裂。
+  // SLPIN 会把它打回默认，screenWake() 的寄存器补丁里还要再发一次
+  teSyncEnableOutput(bus);
+  teSyncInit(); // GPIO 中断 + 自检，线没接就自动禁用，不会白等
 
   gfx->fillScreen(0);
   gfx->setBrightness(CLOCK_BRIGHTNESS);
@@ -267,6 +273,7 @@ static void screenWake()
   bus->writeC8D8(0x53, 0x20); // CTRL Display1
   bus->writeC8D8(0x63, 0xFF); // HBM 亮度上限
   bus->endWrite();
+  teSyncEnableOutput(bus); // SLPIN 把 TEON 打回了默认，必须补回
 
   // 息屏期间没跑 tick()，先在黑屏下补画一帧再恢复亮度，避免闪出旧画面。
   // 顺带把电量刷一次：息屏几小时后醒来，图标不能还是睡前那个数。

@@ -20,6 +20,10 @@
 #define SCREEN_H 466
 #define LCD_COL_OFFSET 6
 
+// CO5300 的 TE（Tearing Effect）输出。te_sync.cpp 在推屏前等它的上升沿，
+// 把推屏卡在面板帧首，滑动才不会有撕裂线（见 docs/主页滑动流畅度-优化笔记.md）
+#define LCD_TE 13
+
 // ---- CST9217 触摸（I2C）----
 #define IIC_SDA 15
 #define IIC_SCL 14

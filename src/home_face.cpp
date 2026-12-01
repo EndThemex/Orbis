@@ -1,13 +1,20 @@
 #include "home_face.h"
 
 #include <Arduino.h>
+#include <esp_heap_caps.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "battery.h"
 #include "board_pins.h"
 #include "cjk_font.h"
+#include "te_sync.h"
 #include "ui_draw.h"
+
+// 翻页帧耗时统计：每次翻页结束在串口打一行「N 帧 / 绘制均值 / 推屏均值」，
+// 用来核对优化的实际效果（数值会随 QSPI 时钟、PSRAM 状态波动）。
+// 调优完改成 0；平时留着也只是每帧多两次 micros()
+#define HOME_PROFILE 1
 
 // ---------------- 几何（圆心 233,233）----------------
 // 主页不画外圈了：AMOLED 黑底不发光，屏幕那条物理圆边自己就是边界。
@@ -26,6 +33,8 @@ static const int16_t HINT_Y = 396;
 //   音符 22 → 墨迹 66×88，Bloub 40 → 白团直径 80，齿轮 42 → 外径 84。
 static const int16_t BIG_TILE_Y = 233;
 static const int16_t BIG_TILE_R = 80;
+// 图标 sprite 的边长：圆底 r=80 外，再留 2px 给描边的抗锯齿外圈
+static const int16_t TILE_SPRITE_W = BIG_TILE_R * 2 + 4;
 static const int16_t APP_HINT_Y = 356;
 
 // 两侧文字：沿圆边排成一圈字，字底落在同一条圆弧上，每个字按切线方向旋转 ——
@@ -183,11 +192,74 @@ void HomeFace::begin(Arduino_GFX *panel, Arduino_Canvas *canvas, Battery *bat)
   if (!_stage)
     Serial.println("[UI] home 电池暂存分配失败，电量指示退化为整屏重绘");
 
+  // 功能图标各预渲染成 sprite（PSRAM）：翻页时图标每帧都换位置，
+  // 实时画一个 r=80 的抗锯齿圆 = 26 万次平方距离判定 + ~2 万次 sqrtf + 逐点混合，
+  // 两页一起要 ~8ms/帧；预渲染后每帧只剩 164 行 memcpy（<1ms）。
+  // 首次进入页面的那一帧也受益，因为 begin() 就把三块都画好了。
+  if (!_tiles && _surf.fb)
+  {
+    const size_t bytes = (size_t)TILE_SPRITE_W * TILE_SPRITE_W * 2 * APP_COUNT;
+    _tiles = (uint16_t *)heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
+    if (!_tiles)
+      _tiles = (uint16_t *)malloc(bytes); // PSRAM 不可用时退回内部 RAM（8MB 板上很少发生）
+    if (_tiles)
+      for (int16_t i = 0; i < APP_COUNT; i++)
+        renderTileSprite(i);
+    else
+      Serial.println("[UI] home 图标 sprite 分配失败，退回逐帧绘制");
+  }
+
   _forceDraw = true;
+}
+
+void HomeFace::renderTileSprite(int16_t appIndex)
+{
+  if (!_tiles)
+    return;
+
+  const int16_t side = TILE_SPRITE_W;
+  const int16_t c = side / 2;
+  uint16_t *buf = _tiles + (size_t)appIndex * side * side;
+  memset(buf, 0, (size_t)side * side * 2); // 圆外是页面底色（黑），整块贴上去不用抠圆
+
+  CjkSurface s{buf, side, side, nullptr};
+  ui::fillCircleAA(s, c, c, BIG_TILE_R, COL_TILE);
+  ui::strokeCircleAA(s, c, c, BIG_TILE_R, 1.0f, COL_RING);
+  drawTileIcon(s, APPS[appIndex], c, c);
+}
+
+// 整块位图拷到画布（带裁剪）：sprite 一定宽于可见区域吗？不是 —— 上下滑时
+// 它会被屏幕边缘裁掉一部分，逐行 memcpy 只拷落在屏内的那几列/几行
+static void blitSprite(const CjkSurface &s, const uint16_t *src, int16_t sw, int16_t sh,
+                       int16_t dx, int16_t dy)
+{
+  if (!s.fb)
+    return;
+
+  int16_t y0 = 0, y1 = sh, x0 = 0, x1 = sw;
+  if (dy < 0)
+    y0 = -dy;
+  if (dy + sh > s.h)
+    y1 = s.h - dy;
+  if (dx < 0)
+    x0 = -dx;
+  if (dx + sw > s.w)
+    x1 = s.w - dx;
+  if (x1 <= x0 || y1 <= y0)
+    return;
+
+  const int16_t n = x1 - x0;
+  for (int16_t y = y0; y < y1; y++)
+    memcpy(s.fb + (size_t)(dy + y) * s.w + (dx + x0),
+           src + (size_t)y * sw + x0, (size_t)n * 2);
 }
 
 void HomeFace::flush()
 {
+  // 推屏卡在面板帧首（TE 上升沿）：一次推屏 17~20ms，横跨面板 16.7ms 的刷新
+  // 边界时屏幕上半旧帧、下半新帧，滑动时就是一条肉眼可见的撕裂线。
+  // TE 没接好会自动禁用（见 te_sync.cpp），这里不用关心
+  teSyncWait();
   if (_canvas)
     _canvas->flush();
 }
@@ -325,12 +397,19 @@ void HomeFace::drawAppPage(int16_t appIndex, int16_t dy, float sweepDeg, bool la
   const int16_t cy = (int16_t)(BIG_TILE_Y + dy);
 
   // 图标整块上下滑：旧页往上走、新页从下面进来。
-  // 整块滚出屏幕时连像素循环一起跳过 —— fillCircleAA 每次要跑 160×160 个 sqrtf
-  if (cy + BIG_TILE_R > 0 && cy - BIG_TILE_R < SCREEN_H)
+  // 有 sprite 就整块 memcpy（<1ms）；滚出屏幕时连拷贝一起跳过。
+  // 没有 sprite（分配失败）才退回实时绘制，那条路要跑 26 万次距离判定
+  if (cy + TILE_SPRITE_W / 2 > 0 && cy - TILE_SPRITE_W / 2 < SCREEN_H)
   {
-    ui::fillCircleAA(_surf, CX, cy, BIG_TILE_R, COL_TILE);
-    ui::strokeCircleAA(_surf, CX, cy, BIG_TILE_R, 1.0f, COL_RING);
-    drawTileIcon(_surf, tile, CX, cy);
+    if (_tiles)
+      blitSprite(_surf, _tiles + (size_t)appIndex * TILE_SPRITE_W * TILE_SPRITE_W,
+                 TILE_SPRITE_W, TILE_SPRITE_W, CX - TILE_SPRITE_W / 2, cy - TILE_SPRITE_W / 2);
+    else
+    {
+      ui::fillCircleAA(_surf, CX, cy, BIG_TILE_R, COL_TILE);
+      ui::strokeCircleAA(_surf, CX, cy, BIG_TILE_R, 1.0f, COL_RING);
+      drawTileIcon(_surf, tile, CX, cy);
+    }
   }
 
   // 文字不跟图标上下走：它沿圆边从下方转进来（sweepDeg 从 -80 收到 0）。
@@ -492,8 +571,15 @@ void HomeFace::flushBatteryBox()
 
 void HomeFace::render()
 {
-  // 纯黑铺底，不画外圈：AMOLED 上黑就是「不发光」，让屏幕自己那条物理圆边当边界
-  _canvasGfx->fillScreen(COL_BG);
+  const uint32_t t0 = micros();
+
+  // 纯黑铺底，不画外圈：AMOLED 上黑就是「不发光」，让屏幕自己那条物理圆边当边界。
+  // Canvas::fillScreen 是逐像素写 16bit（21.7 万次循环）；黑底直接 memset，
+  // PSRAM 写带宽跑得满得多 —— 翻页时这一步每帧都要做，省下来就是帧率
+  if (_surf.fb && COL_BG == 0)
+    memset(_surf.fb, 0, (size_t)SCREEN_W * SCREEN_H * 2);
+  else
+    _canvasGfx->fillScreen(COL_BG);
 
   // 条件用 _animating 而不是 _off：动画第一帧 _off 还是 0（k≈0），
   // 只看 _off 会走单页分支，目标页就不画了，圆点却已经跳过去了
@@ -527,7 +613,15 @@ void HomeFace::render()
   }
   drawDots(dotActive);
 
+  // 帧耗时统计：翻页时每帧都记，动画结束打一行均值（HOME_PROFILE 才打印）。
+  // micros() 两次 ~2µs，相比 20ms 的一帧可以忽略
+  const uint32_t t1 = micros(); // 绘制完成
   flush();
+  const uint32_t t2 = micros();
+  _profDrawUs += t1 - t0;
+  _profFlushUs += t2 - t1;
+  _profFrames++;
+
   _batRev = _bat ? _bat->revision() : 0;
   _lastSec = millis() / 1000;
 }
@@ -553,6 +647,9 @@ void HomeFace::swipe(int8_t dir)
   _off = 0;
   _animT0 = millis();
   _animating = true;
+  _profDrawUs = 0;
+  _profFlushUs = 0;
+  _profFrames = 0;
 
   // 立刻出第一帧：不能等下一次 loop，否则手指松开后屏幕上会有一段静止
   render();
@@ -569,6 +666,16 @@ void HomeFace::tick()
     const uint32_t el = millis() - _animT0;
     if (el >= HOME_SLIDE_MS)
     {
+#if HOME_PROFILE
+      if (_profFrames)
+        Serial.printf("[UI] home 翻页 %u 帧 / %lums，绘制均值 %.1fms，推屏均值 %.1fms\n",
+                      _profFrames, (unsigned long)el,
+                      _profDrawUs / 1000.0f / _profFrames,
+                      _profFlushUs / 1000.0f / _profFrames);
+#endif
+      _profDrawUs = 0;
+      _profFlushUs = 0;
+      _profFrames = 0;
       _animating = false;
       _page = _animTo;
       _off = 0;
