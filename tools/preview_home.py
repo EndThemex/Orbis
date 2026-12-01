@@ -10,6 +10,8 @@ numpy / Pillow（用 zlib 手写 PNG），机器上没装 Python 图像库也能
     python tools/preview_home.py --out docs       # 输出到 docs/（README 用图）
     python tools/preview_home.py --name home_off   # 换个输出文件名
     python tools/preview_home.py --batt 46:chg     # 顶部画成「充电中 46%」
+    python tools/preview_home.py --page 1          # 第 1 个功能页（媒体），存成 home_app1.png
+    python tools/preview_home.py --page info       # 信息页（默认页），存成 home_info.png
 
 注意：布局常量是 home_face.cpp 的一份拷贝，改布局时两边都要同步（否则预览会骗人）。
 """
@@ -25,10 +27,35 @@ SCREEN_W = SCREEN_H = 466
 CX = CY = 233
 SCREEN_R = 233
 BRAND_Y = 100
-TILE_Y = 214
-NAME_Y = 296
-DESC_Y = 336
 HINT_Y = 396
+
+# 信息页的 4 行读数（home_face.cpp 的 INFO_ROW_Y / INFO_ROW_DY / INFO_LABEL_X / INFO_VALUE_R）
+INFO_ROW_Y = 166
+INFO_ROW_DY = 66
+INFO_LABEL_X = 128
+INFO_VALUE_R = 338
+
+# 演示读数：固件里是 AXP2101 电压 / millis() / temperatureRead() / getFreeHeap()
+INFO_DEMO = [
+    ("电池", "4.02 V"),
+    ("运行", "02:34:11"),
+    ("温度", "42 C"),
+    ("内存", "128 KB"),
+]
+
+# 功能页：图标居中，标题/说明沿圆边排、每个字按切线旋转（home_face.cpp 的同名常量）
+BIG_TILE_Y = 233
+BIG_TILE_R = 80
+APP_HINT_Y = 356
+ARC_EDGE_R = 214.0     # 字底所在的圆（屏半径 233，留 19px）
+TITLE_SCALE = 1.35     # 30px 字形 → 约 40px
+DESC_SCALE = 1.00      # 30px 原尺寸（原来是 22px）
+ARC_GAP_DEG = 6.0      # 相邻两字之间的圆心角
+ARC_SWEEP_DEG = 30.0   # 翻页时文字从本侧下方转进来走的角
+
+# 分页圆点（home_face.cpp 的 DOT_Y / DOT_GAP）
+DOT_Y = 438
+DOT_GAP = 22
 
 # 顶部电池指示（home_face.cpp 的 BATT_* 常量）
 BATT_CY = 72
@@ -38,15 +65,15 @@ BATT_TEXT_GAP = 8
 LOW_BATT_PCT = 15
 
 # home_face.cpp 的 APPS[]：图标类型、名字、说明、图标 scale
+# scale 按「墨迹高度 88 左右」配：音符 22 → 66×88，Bloub 40 → 白团 80，齿轮 44 → 外径 88
 APPS = [
-    ("note", "媒体", "播放控制", 13),
-    ("blob", "Bloub", "眨眼小墨点", 23),
-    ("gear", "设置", "屏幕亮度", 26),
+    ("note", "媒体", "播放控制", 22),
+    ("blob", "Bloub", "眨眼小墨点", 40),
+    ("gear", "设置", "屏幕亮度", 42),
 ]
 
-# 一排图标的尺寸随条数收放（home_face.cpp 的 TILE_R / TILE_GAP 同一条公式）
-TILE_R = 76 if len(APPS) <= 2 else 58
-TILE_GAP = 168 if len(APPS) <= 2 else 134
+# 分页总数 = 信息页 1 页 + 每个功能 1 页
+PAGE_COUNT = 1 + len(APPS)
 
 COVERAGE_TAB = [0, 5, 11, 16]
 
@@ -116,18 +143,71 @@ class Font:
     def draw(self, surf, x, y_top, color, text):
         pen = x
         for ch in text:
-            g = self.glyphs.get(ord(ch))
-            if g:
-                off, w, h, xoff, yoff, _adv = g
-                stride = (w + 3) // 4
-                for yy in range(h):
-                    for xx in range(w):
-                        byte = self.bits[off + yy * stride + (xx >> 2)]
-                        cov = COVERAGE_TAB[(byte >> (6 - 2 * (xx & 3))) & 3]
-                        if cov:
-                            surf.blend(pen + xoff + xx, y_top + yoff + yy, color, cov)
+            self.draw_glyph(surf, pen, y_top, color, ch)
             pen += self.advance(ord(ch))
         return pen - x
+
+    def draw_glyph(self, surf, pen_x, y_top, color, ch):
+        """单字绘制（对应 cjk_font.h 的 cjkDrawGlyph）：pen_x 是笔位，字落在 pen_x + xoff。"""
+        g = self.glyphs.get(ord(ch))
+        if not g:
+            return
+        off, w, h, xoff, yoff, _adv = g
+        stride = (w + 3) // 4
+        for yy in range(h):
+            for xx in range(w):
+                byte = self.bits[off + yy * stride + (xx >> 2)]
+                cov = COVERAGE_TAB[(byte >> (6 - 2 * (xx & 3))) & 3]
+                if cov:
+                    surf.blend(pen_x + xoff + xx, y_top + yoff + yy, color, cov)
+
+    def draw_glyph_rotated(self, surf, cx, cy, angle, scale, color, ch):
+        """旋转 + 缩放绘制单字，对应 cjk_font.cpp 的 cjkDrawGlyphRotated。
+
+        逐目标像素做「屏 → 字形局部」的逆变换，覆盖率双线性采样：
+        2bpp 只有 4 级灰阶，最近邻在斜边上会有明显台阶。
+        """
+        g = self.glyphs.get(ord(ch))
+        if not g:
+            return
+        off, w, h, _xoff, _yoff, _adv = g
+        if w == 0 or h == 0:
+            return
+        ca, sa = math.cos(angle), math.sin(angle)
+        hw, hh = w * scale * 0.5, h * scale * 0.5
+        ex = abs(ca) * hw + abs(sa) * hh
+        ey = abs(sa) * hw + abs(ca) * hh
+        x0 = max(0, int(math.floor(cx - ex)))
+        x1 = min(SCREEN_W - 1, int(math.ceil(cx + ex)))
+        y0 = max(0, int(math.floor(cy - ey)))
+        y1 = min(SCREEN_H - 1, int(math.ceil(cy + ey)))
+        stride = (w + 3) // 4
+        inv = 1.0 / scale
+        w2, h2 = w * 0.5, h * 0.5
+
+        def cov(xx, yy):
+            if xx < 0 or yy < 0 or xx >= w or yy >= h:
+                return 0.0
+            byte = self.bits[off + yy * stride + (xx >> 2)]
+            return float(COVERAGE_TAB[(byte >> (6 - 2 * (xx & 3))) & 3])
+
+        for py in range(y0, y1 + 1):
+            dy = py + 0.5 - cy
+            for px in range(x0, x1 + 1):
+                dx = px + 0.5 - cx
+                lx = (ca * dx + sa * dy) * inv + w2
+                ly = (-sa * dx + ca * dy) * inv + h2
+                if lx < 0 or ly < 0 or lx >= w or ly >= h:
+                    continue
+                ix, iy = int(lx), int(ly)
+                fx, fy = lx - ix, ly - iy
+                c00, c10 = cov(ix, iy), cov(ix + 1, iy)
+                c01, c11 = cov(ix, iy + 1), cov(ix + 1, iy + 1)
+                top = c00 + (c10 - c00) * fx
+                bot = c01 + (c11 - c01) * fx
+                c = int(top + (bot - top) * fy + 0.5)
+                if c:
+                    surf.blend(px, py, color, min(c, 16))
 
     def draw_centered(self, surf, y, color, text):
         self.draw(surf, (SCREEN_W - self.width(text)) // 2, y, color, text)
@@ -352,9 +432,95 @@ def draw_gear(s, cx, cy, r, color):
             s.blend(x, y, color, coverage(min(top - d, d - hole)))
 
 
-def tile_x(index):
-    first = CX - (len(APPS) - 1) * TILE_GAP // 2
-    return first + index * TILE_GAP
+def draw_info_row(s, row_y, label, value, value_col, body, title):
+    """一行读数：标签 22px 灰、数值 30px，两段都按墨迹中心对齐到 row_y。
+
+    和 home_face.cpp 的 drawInfoRow 同一口径 —— 用 ascent/2 对齐的话
+    22px 和 30px 的字基线不一致，看着会一高一低。
+    """
+    body.draw(s, INFO_LABEL_X, row_y - body.ink_mid(label), COL_DIM, label)
+    title.draw(s, INFO_VALUE_R - title.width(value), row_y - title.ink_mid(value),
+               value_col, value)
+
+
+def draw_info_page(s, body, title):
+    """第 0 页（默认）：品牌字 + 4 行读数 + 「功能在两边」的提示。"""
+    body.draw_centered(s, BRAND_Y, COL_DIMMER, "Orbis")
+    for i, (label, value) in enumerate(INFO_DEMO):
+        draw_info_row(s, INFO_ROW_Y + i * INFO_ROW_DY, label, value, COL_TEXT, body, title)
+    body.draw_centered(s, HINT_Y, COL_DIMMER, "滑动切换功能")
+
+
+def draw_arc_text(s, font, text, center_deg, scale, sweep_deg, color):
+    """沿圆边排字（对应 home_face.cpp 的 drawArcText）。
+
+    字底落在 ARC_EDGE_R 这条弧上、每个字按切线旋转；左列中心 180°（从上往下读）、
+    右列中心 0°（从下往上读），两边的字底都朝外。间距全用圆心角表示。
+    """
+    rad = 0.0174532925
+    r_ref = ARC_EDGE_R - 20.0
+    gap = ARC_GAP_DEG * rad
+    chars = [c for c in text if font.glyphs.get(ord(c)) and font.glyphs[ord(c)][1]]
+    n = len(chars)
+    if not n:
+        return
+    total = sum(font.glyphs[ord(c)][5] * scale / r_ref for c in chars) + (n - 1) * gap
+
+    theta = (center_deg + sweep_deg) * rad + total * 0.5
+    acc = 0.0
+    for ch in chars:
+        _o, _w, h, _xoff, _yoff, adv = font.glyphs[ord(ch)]
+        span = adv * scale / r_ref
+        tc = theta - acc - span * 0.5
+        r_ink = ARC_EDGE_R - h * scale * 0.5
+        px = CX + r_ink * math.cos(tc)
+        py = CY + r_ink * math.sin(tc)
+        font.draw_glyph_rotated(s, px, py, tc - 1.5707963, scale, color, ch)
+        acc += span + gap
+
+
+def draw_app_page(s, body, title, idx, dy=0, sweep=0.0, labels=True):
+    """第 1 页起：图标在正中，标题/说明沿圆边排。
+
+    dy != 0 时是翻页中间帧：图标整体上下偏移，文字按 sweep 偏角沿圆边转到半路。
+    """
+    icon, label, desc, scale = APPS[idx]
+    cy = BIG_TILE_Y + dy
+
+    if cy + BIG_TILE_R > 0 and cy - BIG_TILE_R < SCREEN_H:
+        fill_circle(s, CX, cy, BIG_TILE_R, COL_TILE)
+        stroke_circle(s, CX, cy, BIG_TILE_R, 1.0, COL_RING)
+        if icon == "blob":
+            draw_blob_icon(s, CX, cy, scale, COL_TEXT)
+        elif icon == "gear":
+            draw_gear(s, CX, cy, scale, COL_ACCENT)
+        else:
+            # 音符墨迹重心偏左，右移半个 scale 做视觉居中
+            draw_note_icon(s, CX + scale // 2, cy, scale, COL_ACCENT)
+
+    if labels:
+        # 边转边从黑里亮起来（对应 home_face.cpp 的 t）：起点几乎全黑，
+        # 这样旧页文字被直接丢掉那一下看不出来
+        t = 16
+        if sweep != 0.0:
+            p = max(0.0, 1.0 - abs(sweep) / ARC_SWEEP_DEG)
+            t = int(2.0 + 14.0 * p)
+        name_col = COL_TEXT if t >= 16 else dim565(COL_TEXT, t)
+        desc_col = COL_DIM if t >= 16 else dim565(COL_DIM, t)
+        draw_arc_text(s, title, label, 180.0, TITLE_SCALE, sweep, name_col)
+        draw_arc_text(s, title, desc, 0.0, DESC_SCALE, -sweep, desc_col)
+        if dy == 0:
+            body.draw_centered(s, APP_HINT_Y, COL_DIMMER, "轻触进入")
+
+
+def draw_dots(s, active):
+    """分页圆点：当前页一个实心大点、其余小点（不属于任何一页，固定不动）。"""
+    for i in range(PAGE_COUNT):
+        x = CX + i * DOT_GAP - (PAGE_COUNT - 1) * DOT_GAP // 2
+        if i == active:
+            fill_circle(s, x, DOT_Y, 4, COL_TEXT)
+        else:
+            fill_circle(s, x, DOT_Y, 3, COL_DIM)
 
 
 def apply_bezel(s, color=None, r=SCREEN_R):
@@ -399,9 +565,15 @@ def save_png(path, fb):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=".screenshots")
-    ap.add_argument("--name", default="media_home")
+    ap.add_argument("--name", default=None, help="输出文件名（默认按页名取）")
+    ap.add_argument("--page", default="info",
+                    help="info（默认，信息页）/ 1~N（第几个功能页，对应 APPS[] 的顺序）")
     ap.add_argument("--batt", default="84",
                     help="电量指示：84 / 84:chg（充电中）/ 8（低电量）/ off（没插电池）")
+    ap.add_argument("--dy", type=int, default=0,
+                    help="翻页中间帧：图标整体纵向偏移（负=已经往上走，正=还在下面）")
+    ap.add_argument("--sweep", type=float, default=0.0,
+                    help="翻页中间帧：文字沿圆边偏离最终位置的圆心角（-38 = 还在本侧下方，+38 = 上方）")
     args = ap.parse_args()
 
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -423,37 +595,30 @@ def main():
 
     # 主页不画外圈（AMOLED 黑底不发光，边界就是屏幕的物理圆边）
 
-    # 顶部品牌字（主页不显示 BLE 状态：蓝牙只在媒体页里才启动）
-    body.draw_centered(s, BRAND_Y, COL_DIMMER, "Orbis")
-
-    # 顶部电量指示
+    # 顶部电量指示：每一页都有，所以和页内容分开画（对应 home_face.cpp 的 drawPage）
     draw_battery(s, body, pct, charging, present, plugged)
 
-    # 图标 + 名称 + 说明（对应 home_face.cpp 的 APPS[]）
-    for i, (icon, name, desc, scale) in enumerate(APPS):
-        x = tile_x(i)
-        fill_circle(s, x, TILE_Y, TILE_R, COL_TILE)
-        stroke_circle(s, x, TILE_Y, TILE_R, 1.0, COL_RING)
-        if icon == "blob":
-            draw_blob_icon(s, x, TILE_Y, scale, COL_TEXT)
-        elif icon == "gear":
-            draw_gear(s, x, TILE_Y, scale, COL_ACCENT)
-        else:
-            # 音符墨迹重心偏左，右移半个 scale 做视觉居中
-            draw_note_icon(s, x + scale // 2, TILE_Y, scale, COL_ACCENT)
+    if args.page == "info":
+        draw_info_page(s, body, title)
+        active = 0
+    else:
+        try:
+            idx = int(args.page) - 1
+        except ValueError:
+            ap.error("--page 只能是 info 或 1~%d" % len(APPS))
+        if idx < 0 or idx >= len(APPS):
+            ap.error("--page 只能是 info 或 1~%d" % len(APPS))
+        draw_app_page(s, body, title, idx, dy=args.dy, sweep=args.sweep)
+        active = idx + 1
 
-        # 文字按各自图标居中（一排多个功能时也对得上）
-        title.draw(s, x - title.width(name) // 2, NAME_Y, COL_TEXT, name)
-        body.draw(s, x - body.width(desc) // 2, DESC_Y, COL_DIM, desc)
-
-    # 底部提示
-    body.draw_centered(s, HINT_Y, COL_DIMMER, "轻触图标进入")
+    draw_dots(s, active)
 
     # 圆屏外的部分填成深灰，纯粹为了在预览图里看出「这是块圆屏」——
     # 主页自己已经不画任何边界了，设备上那里就是不发光。
     apply_bezel(s)
 
-    path = os.path.join(here, args.out, args.name + ".png")
+    name = args.name or ("home_info" if args.page == "info" else "home_app%d" % active)
+    path = os.path.join(here, args.out, name + ".png")
     save_png(path, s.fb)
     print(path)
 

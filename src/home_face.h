@@ -10,25 +10,46 @@ class Battery;
 // ============================================================
 // 主页（开机后第一个界面）
 //
+// 纵向 N 页，每页只讲一件事：
+//   第 0 页「信息」  品牌字 + 电池电压 / 已运行 / 芯片温度 / 空闲内存（默认页）
+//   第 1 页起        每个功能各占一页，中间一个大图标 + 沿圆边排的标题/说明，点进去
+// 底部圆点标当前页（圆点数 = 1 + 功能数）。
+//
+// 为什么默认停在信息页：这块板平时摆着就是看数据的（时间/电量/温度），
+// 功能是「要用了才滑过去」的东西；反过来把三个图标摊在首页，信息就没地方放了。
+//
 //   begin(panel, canvas, bat)  拿到面板 / 离屏画布 / 电池状态
-//   tick()                     静态页：只在 invalidate() 之后重绘一次；
-//                              电池有变化或正在充电时只重绘顶部那一小块
-//   onTouch(x, y)              命中图标就返回对应的 AppId，否则返回 APP_NONE
+//   tick()                     动画推进 + 信息页秒级刷新 + 电池局部刷新
+//   onTouch(x, y)              功能页命中内容区就返回该页的 AppId，否则 APP_NONE
+//                              （只在「松手且没滑过」时调用，见 main.cpp）
+//   swipe(dir)                 +1 下一页 / -1 上一页，图标整块上下滑入滑出，
+//                              同时两侧文字沿圆边从下方转进最终位置
+//   showDefault()              回到信息页（BOOT 退回主页时用）
 //   invalidate()               下一帧强制整屏重绘（切回主页 / 息屏唤醒后补一帧）
+//
+// 为什么不做逐帧跟手：整屏 push 是 434KB ≈ 40ms，一帧一推只有 25fps，
+// 跟手会明显拖在手指后面。这里改成「竖向滑够 30px 就整段翻过去」，
+// 190ms 走完，干脆且不会停在半帧上。
 //
 // 主页不碰蓝牙：BLE 只在进媒体页时才 begin()，回主页时 suspend() 停广播 + 断开，
 // 所以这里既不持有 AmsClient，也不显示连接状态。
 //
 // 布局（圆心 233,233）：
 //   纯黑底，不画外圈（AMOLED 黑就不发光，屏幕的物理圆边就是边界）
-//   y≈72       顶部居中的电池指示（百分比 + 电量图标），整组以圆心列对齐
+//   y≈72       顶部居中的电池指示（百分比 + 电量图标），每页都有
 //   y≈100      品牌字「Orbis」
-//   y≈214      一排功能图标（圆形底 + 强调色图标）：
-//              两个功能时 r=76、间距 168；三个功能各自收到 r=58、间距 134，
-//              否则最外侧的说明文字会被圆屏的弧切掉
-//   y≈296/336  图标下方「功能名」/「一句话说明」
-//   y≈396      底部提示「轻触图标进入」
+//   信息页      4 行读数从 y≈166 起、行距 66
+//   功能页      大图标圆心 (233,233)、r=80；标题沿左边圆边、说明沿右边圆边，
+//              字底压在半径 214 的圆弧上，每个字按切线旋转（左列从上往下读、
+//              右列从下往上读，两边的字底都朝外）
+//   y≈356/396  底部提示（功能页「轻触进入」/ 信息页「滑动切换功能」）
+//   y≈438      分页圆点
 // ============================================================
+
+// 第 0 页固定是信息页，功能页从 1 开始（页号 - 1 就是 APPS[] 的下标）
+static const int16_t HOME_PAGE_INFO = 0;
+static const int16_t HOME_PAGE_FIRST_APP = 1;
+
 class HomeFace
 {
 public:
@@ -39,16 +60,38 @@ public:
   // 下一帧强制整屏重绘
   void invalidate() { _forceDraw = true; }
 
+  // 回到默认页（信息页），由 main.cpp 在「BOOT 退回主页」时调用
+  void showDefault()
+  {
+    _page = HOME_PAGE_INFO;
+    _off = 0;
+    _animating = false;
+  }
+
+  // dir = +1 下一页（手指向上推）/ -1 上一页（手指向下推）
+  void swipe(int8_t dir);
+
+  // 只有功能页（且点在内容区）才返回 AppId
   AppId onTouch(int16_t x, int16_t y);
 
 private:
   void render();
-  void drawTiles();
-  void flush();
-
-  // 电池指示只画顶部那一小块，画完只推这一块（整屏 flush 要 434KB，不值当）
   void drawBattery();
   void flushBatteryBox();
+  void flush();
+
+  // 一页的全部内容，整体纵向偏移 dy（翻页时两页各画一次）。
+  // sweepDeg 只在 labels=true 时有用：文字沿圆边从下方转进来，0 表示已经到位
+  void drawPage(int16_t page, int16_t dy, float sweepDeg, bool labels);
+  void drawInfoPage(int16_t dy);
+  void drawAppPage(int16_t appIndex, int16_t dy, float sweepDeg, bool labels);
+
+  // 信息页的读数行：标签左对齐、数值右对齐，按墨迹中心对齐同一行
+  void drawInfoRow(int16_t rowY, const char *label, const char *value, uint16_t valueColor,
+                   int16_t dy);
+
+  // 分页圆点：固定不动，不属于任何一页
+  void drawDots(int16_t active);
 
   Arduino_GFX *_panel = nullptr;      // 真实面板（局部推屏用）
   Arduino_GFX *_canvasGfx = nullptr;  // 实际绘制目标（画布或面板）
@@ -59,6 +102,18 @@ private:
   uint16_t *_stage = nullptr;   // 局部推屏的暂存：按行拷成连续位图再推
   uint32_t _batRev = 0;         // 已经画出来的电池状态版本
   uint32_t _pulseStep = 0xFFFFFFFFu; // 充电呼吸动画当前走到了第几步
+  uint32_t _lastSec = 0;        // 信息页上次刷新的秒（运行时长每秒都在变）
+
+  // 分页状态：_off != 0 时正在翻页，_animFrom 是起点页、_animTo 是目标页，
+  // 目标页的起始纵向位移是 _toDy0（+466 从下面进来 / -466 从上面进来）
+  int16_t _page = HOME_PAGE_INFO;
+  int16_t _pageCount = 1;       // 1（信息页）+ 功能数，begin() 里定
+  int16_t _off = 0;
+  int16_t _animFrom = HOME_PAGE_INFO;
+  int16_t _animTo = HOME_PAGE_INFO;
+  int16_t _toDy0 = 0;
+  uint32_t _animT0 = 0;
+  bool _animating = false;
 
   bool _forceDraw = true;
 };

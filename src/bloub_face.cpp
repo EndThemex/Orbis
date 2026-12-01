@@ -98,9 +98,9 @@ static const float EXPR_BLEND = 0.75f;
 // 否则快速甩视线时眼睛会被屏幕边缘切出一道白边，看着像坏了。
 static const float EYE_SAFE_R = 0.62f;
 
-// 局部推屏的暂存尺寸（PSRAM）：眼睛那一块最大约 200x200，留点余量
-static const int16_t STAGE_W = 340;
-static const int16_t STAGE_H = 300;
+// 推屏不再需要暂存缓冲：flushRect() 直接对着 framebuffer 逐行写总线
+// （一次设窗 + 连续 writePixels），所以这里既没有 _stageBuf 也没有 340x300 的
+// PSRAM 常驻，更不用每帧 memcpy 一遍脏区。
 
 // ============================================================
 // 小工具
@@ -584,9 +584,7 @@ void BloubFace::begin(Arduino_GFX *panel, Arduino_Canvas *canvas)
   _surf.h = SCREEN_H;
   _surf.gfx = panel;
 
-  // 局部推屏的暂存：按行拷成连续位图再推（draw16bitRGBBitmap 不认 stride）
-  if (!_stageBuf)
-    _stageBuf = (uint16_t *)malloc((size_t)STAGE_W * STAGE_H * 2);
+  // 局部推屏不再需要暂存：flushRect() 直接对着 framebuffer 逐行写总线
   memset(_cov, 0, sizeof(_cov));
   // 行边界先设成「空」：眼睛裁剪靠它判断，没画过的行不能给 0
   for (int y = 0; y < SCREEN_H; y++)
@@ -1446,10 +1444,9 @@ void BloubFace::renderFrame(bool full)
 
   if (wholeScreen)
   {
-    if (_canvas)
-      _canvas->flush();
-    else if (_gfx)
-      _gfx->flush();
+    // 整屏也走 flushRect：它是「一次设窗 + 一次 writePixels」，framebuffer
+    // 整块连续，比 canvas->flush()（逐像素写窗口）快两个数量级
+    flushRect({0, 0, (int16_t)(SCREEN_W - 1), (int16_t)(SCREEN_H - 1)});
     _lastDirty = {0, 0, (int16_t)(SCREEN_W - 1), (int16_t)(SCREEN_H - 1)};
   }
   else
@@ -1465,60 +1462,64 @@ void BloubFace::renderFrame(bool full)
 
 void BloubFace::flushRect(const Rect &r)
 {
-  if (!_surf.fb || !_panel)
+  if (!_panel)
     return;
 
-  int16_t x = r.x0, y = r.y0;
-  int16_t w = (int16_t)(r.x1 - r.x0 + 1), h = (int16_t)(r.y1 - r.y0 + 1);
-  if (w <= 0 || h <= 0)
-    return;
-
-  if (x < 0)
+  // 没有连续 RGB565 帧缓冲（canvas rotation != 0，或根本没给 canvas）：
+  // 这条路径只能整屏推，交给 canvas / 面板自己
+  if (!_surf.fb)
   {
-    w += x;
-    x = 0;
+    if (_canvas)
+      _canvas->flush();
+    else
+      _gfx->flush();
+    return;
   }
+
+  // 只取竖直范围：水平方向一律推整行（理由见下面的注释）。
+  int16_t y = r.y0;
+  int16_t h = (int16_t)(r.y1 - r.y0 + 1);
+  if (h <= 0)
+    return;
   if (y < 0)
   {
     h += y;
     y = 0;
   }
-  if (x + w > SCREEN_W)
-    w = SCREEN_W - x;
   if (y + h > SCREEN_H)
     h = SCREEN_H - y;
-  if (w <= 0 || h <= 0)
+  if (h <= 0)
     return;
 
-  // 四边向外扩到偶数格：CO5300 的 CASET/RASET 只按偶数像素格寻址，起点或宽高
-  // 带奇数时面板窗口会和推过去的像素错开 1 行/1 列（块整体挪一格 = 看得见的错位，
-  // 但整屏 flush 永远是 (0,0,466,466) 所以看不出来）。多的那一列/行照抄 framebuffer，
-  // 带不进旧内容。
-  int16_t x1 = (int16_t)((x + w - 1) | 1);
+  // 上下边界扩到偶数格：CO5300 的 RASET 只按偶数像素格寻址，起点或高度带奇数时
+  // 面板窗口会和推过去的像素错开一行。多的那一行照抄 framebuffer，内容本来就是对的。
   int16_t y1 = (int16_t)((y + h - 1) | 1);
-  if (x1 > SCREEN_W - 1)
-    x1 = SCREEN_W - 1;
   if (y1 > SCREEN_H - 1)
     y1 = SCREEN_H - 1;
-  x = (int16_t)(x & ~1);
   y = (int16_t)(y & ~1);
-  w = (int16_t)(x1 - x + 1);
   h = (int16_t)(y1 - y + 1);
 
-  if (_stageBuf && w <= STAGE_W && h <= STAGE_H)
-  {
-    for (int16_t row = 0; row < h; row++)
-      memcpy(_stageBuf + (size_t)row * w, _surf.fb + (size_t)(y + row) * SCREEN_W + x,
-             (size_t)w * 2);
-    _panel->draw16bitRGBBitmap(x, y, _stageBuf, w, h);
-    return;
-  }
-
-  // 矩形超过暂存：整屏推一次。不再切块 —— 轨道环的脏区约 416x416，切块能少推
-  // 20% 的字节，可 QSPI 驱动每像素还要做一次字节序翻转，省下的那点又全被多出来的
-  // 一次 PSRAM memcpy 吃掉，算下来是平手。
-  if (_canvas)
-    _canvas->flush();
-  else
-    _gfx->flush();
+  // 一次设窗 + 一次 writePixels，整块像素流。
+  //
+  // 为什么要推到整屏宽度，而不是按脏矩形的 x/w 抠出来：
+  //   framebuffer 是 466 的 stride，抠矩形就得先 memcpy 到一块连续暂存
+  //   （原来是 340×300 的 _stageBuf），每帧多拷几十上百 KB。整行宽意味着
+  //   framebuffer 的 y..y+h-1 这一段**本来就是连续的**，可以零拷贝直接喂总线，
+  //   代价只是多推 (466 - 脏区宽) 列 —— 对 40MB/s 的 QSPI 大约每行 0.8µs，
+  //   比一次 memcpy 便宜得多。
+  //
+  // 为什么不按行反复调 writePixels：
+  //   每次调用都会重发 QSPI 的 0x32 命令，而驱动里只有「同一次 CS 事务内」
+  //   才用 VARIABLE flags 续传（见 Arduino_ESP32QSPI::write16bitBeRGBBitmapR1），
+  //   说明跨调用重发命令靠不住。整行宽让一次 writePixels 覆盖整个窗口，
+  //   不依赖任何跨调用假设。
+  //
+  // 而老写法 `draw16bitRGBBitmap` 是 Arduino_GFX 基类的兜底实现：双重 for 循环
+  // 逐像素 writePixel → 每像素一次 writeAddrWindow(x,y,1,1)（CASET + PASET + RAMWR
+  // 三条命令，且 1×1 窗口让驱动里 _currentX/W/Y/H 的缓存必然失效）+ 一次 write16，
+  // 也就是**一个像素 4 次 SPI 事务**。306×228 的脏区就是 28 万次，传输几十毫秒；
+  // 传输期间面板是「一行行点亮」的，眼睛这种大块白色还在移动，看起来就是断层。
+  Arduino_TFT *tft = static_cast<Arduino_TFT *>(_panel);
+  tft->writeAddrWindow(0, y, (uint16_t)SCREEN_W, (uint16_t)h);
+  tft->writePixels(_surf.fb + (size_t)y * SCREEN_W, (uint32_t)SCREEN_W * h);
 }

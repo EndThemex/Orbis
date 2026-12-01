@@ -62,6 +62,18 @@ void cjkBlendPixel(const CjkSurface &surf, int16_t x, int16_t y, uint16_t color,
 int cjkDrawText(const CjkSurface &surf, int x, int yTop, const CjkFont &font,
                 uint16_t color, const char *utf8);
 
+// 单字绘制：penX 是「笔位」，字形实际落在 penX + glyph->xoff。
+// 竖排 / 贴弧这类要逐字算位置的排版用得上 —— cjkDrawText 只能排成一条横线，
+// 它每个字的 y 都一样。缺字或空格（w==0）直接跳过。
+void cjkDrawGlyph(const CjkSurface &surf, const CjkFont &font, const CjkGlyph *glyph,
+                  int penX, int yTop, uint16_t color);
+
+// 旋转（可同时缩放）绘制单个字形：(cx, cy) 是字形墨迹中心，
+// angleRad 是字形局部 +x（阅读方向）相对屏幕 +x 的角度，scale 是放大倍数。
+// 沿圆边排字要靠它 —— 圆屏上的字必须跟着切线转，否则贴不住边。
+void cjkDrawGlyphRotated(const CjkSurface &surf, const CjkFont &font, const CjkGlyph *glyph,
+                         float cx, float cy, float angleRad, float scale, uint16_t color);
+
 // 超出 maxWidth 时用 … 截断（ellipsis=true），否则直接不画超出的部分
 int cjkDrawTextClipped(const CjkSurface &surf, int x, int yTop, const CjkFont &font,
                        uint16_t color, const char *utf8, int maxWidth,

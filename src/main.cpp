@@ -37,6 +37,18 @@ static TouchDrvCST92xx touch;
 static bool touchOk = false;
 static bool touchDown = false;
 static uint32_t lastTouchPollMs = 0;
+static int16_t lastTouchX = 0, lastTouchY = 0;
+
+// 主页手势：按下不再直接进页面，改成「按下记起点 → 移动够远判滑动 → 松手判点击」。
+// 两个阈值之间留一段死区（12~30px）：滑了一半又停下的人，既不该翻页也不该误进功能。
+// 阈值 30px 是屏宽的 6%，比这个更小的位移多半是想点图标时手抖。
+// 点击不设时间上限：按住犹豫两秒再松手也应该算点击（长按是以后的事）。
+#define HOME_SWIPE_PX 30
+#define HOME_TAP_PX 12
+static bool homeDown = false;
+static int16_t homeX0 = 0, homeY0 = 0;
+static int16_t homeMaxMove = 0;  // 这次按下过程中最大的单轴位移，用来判「几乎没动」
+static bool homeDragged = false; // 已经判成滑动，松手时就不能再当点击
 
 // 屏幕开关 / PWR 按键
 static bool screenOn = true;
@@ -152,6 +164,11 @@ static void enterApp(AppId app)
   currentApp = app;
   Serial.printf("[UI] enter app %d\n", (int)app);
 
+  // 回主页一律从功能页开始：状态页是「顺路看一眼」的，
+  // 下次回来应该先看到能点的图标
+  if (app == APP_HOME)
+    home.showDefault();
+
   invalidateActive();
   if (screenOn)
     tickActive();
@@ -263,7 +280,9 @@ static void screenWake()
 
 static void pollTouch()
 {
-  if (!touchOk || millis() - lastTouchPollMs < 20)
+  // 10ms 一采（原来是 20ms）：快速滑动时手指 20ms 能走 40px 以上，
+  // 采样太稀会让「滑到头」和「滑了一小段」分不开；设置页的滑块也顺带变顺
+  if (!touchOk || millis() - lastTouchPollMs < 10)
     return;
   lastTouchPollMs = millis();
 
@@ -272,19 +291,51 @@ static void pollTouch()
 
   if (points == 0)
   {
-    if (touchDown)
+    if (!touchDown)
+      return;
+
+    touchDown = false;
+    // 主页：松手才结算 —— 全程几乎没动才算点了一次（滑到一半松手落在死区里，什么都不做）
+    if (currentApp == APP_HOME && homeDown)
     {
-      touchDown = false;
-      // 松手才结算：设置页的滑块就是靠这一下把亮度写进 NVS
-      if (currentApp == APP_SETTINGS)
-        settings.onTouchRelease();
+      homeDown = false;
+      if (!homeDragged && homeMaxMove < HOME_TAP_PX)
+      {
+        const AppId hit = home.onTouch(lastTouchX, lastTouchY);
+        Serial.printf("[TOUCH] home tap (%d,%d) -> app %d\n", lastTouchX, lastTouchY, (int)hit);
+        enterApp(hit);
+      }
     }
+    // 设置页的滑块就是靠这一下把亮度写进 NVS
+    if (currentApp == APP_SETTINGS)
+      settings.onTouchRelease();
     return;
   }
 
+  lastTouchX = x[0];
+  lastTouchY = y[0];
+
   if (touchDown)
   {
-    // 按住不放：只有设置页的滑块关心「拖到哪儿了」，其他页面只在按下那一帧响应
+    // 按住不放：主页看竖直位移要不要切页，设置页看滑块拖到哪儿了，
+    // 其他页面只在按下那一帧响应
+    if (currentApp == APP_HOME && homeDown && !homeDragged)
+    {
+      const int16_t dx = (int16_t)(x[0] - homeX0);
+      const int16_t dy = (int16_t)(y[0] - homeY0);
+      const int16_t adx = (int16_t)(dx < 0 ? -dx : dx);
+      const int16_t ady = (int16_t)(dy < 0 ? -dy : dy);
+      const int16_t moved = adx > ady ? adx : ady;
+      if (moved > homeMaxMove)
+        homeMaxMove = moved;
+      // 竖向占优才算切页：斜着划一下、或者想左右摸一下，都不该翻页
+      if (ady >= HOME_SWIPE_PX && ady > adx)
+      {
+        homeDragged = true;
+        // 手指往上推 = 下一页（内容和列表一样往上走）；往下拉 = 上一页
+        home.swipe(dy < 0 ? +1 : -1);
+      }
+    }
     if (currentApp == APP_SETTINGS)
       settings.onTouchMove(x[0], y[0]);
     return;
@@ -298,16 +349,18 @@ static void pollTouch()
     return;
   }
 
-  // 主页：点中图标就进对应的功能页；功能页：自己处理按键
+  // 主页：按下只记起点，等松手判「点击」还是「滑动」
+  // 功能页：自己处理按键
   switch (currentApp)
   {
   case APP_HOME:
-  {
-    const AppId hit = home.onTouch(x[0], y[0]);
-    Serial.printf("[TOUCH] down (%d,%d) pts=%u -> app %d\n", x[0], y[0], points, (int)hit);
-    enterApp(hit);
+    homeDown = true;
+    homeX0 = x[0];
+    homeY0 = y[0];
+    homeMaxMove = 0;
+    homeDragged = false;
+    Serial.printf("[TOUCH] home down (%d,%d) pts=%u\n", x[0], y[0], points);
     break;
-  }
   case APP_BLOUB:
     // 圆屏上点哪儿都算戳它一下，不必命中具体按钮
     bloub.onTouch(x[0], y[0]);

@@ -123,8 +123,6 @@ private:
   int16_t _rowX0[SCREEN_H];      // 每行轮廓的左右边界（眼睛裁剪用）
   int16_t _rowX1[SCREEN_H];
 
-  uint16_t *_stageBuf = nullptr; // 局部推屏暂存（PSRAM）
-
   BloubPose _cur;                // 当前姿势（不含抖动，供下一次形变当起点）
   BloubPose _from;               // 形变起点
 

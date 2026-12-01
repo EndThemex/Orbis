@@ -12,13 +12,44 @@
 // ---------------- 几何（圆心 233,233）----------------
 // 主页不画外圈了：AMOLED 黑底不发光，屏幕那条物理圆边自己就是边界。
 static const int16_t CX = SCREEN_W / 2;
+// 圆心 y。外圈删掉之后它不等于没用了：两侧的圆弧文字（drawArcText）是绕这个圆心
+// 排成一圈字的，字底落在 ARC_EDGE_R 那条弧上，圆心偏一个像素整圈字都会歪。
+static const int16_t CY = SCREEN_H / 2;
 
 static const int16_t BRAND_Y = 100;
-static const int16_t TILE_Y = 214;
-static const int16_t TILE_HIT_PAD = 12; // 命中半径比图标大一圈，圆屏上更好按
-static const int16_t NAME_Y = 296;
-static const int16_t DESC_Y = 336;
 static const int16_t HINT_Y = 396;
+
+// 功能页：图标居中不动，标题沿左边圆边、说明沿右边圆边排成一圈字。
+// 图标圆心就是屏幕圆心（233,233）—— 页面上没有「图标下面的三行字」，
+// 它终于能落在真正的正中：墨迹 153~313，上方空 66 到电量框，下方 43 到提示。
+// 三个图标的 scale 按「墨迹高度一致」配，不是按比例统一放大：
+//   音符 22 → 墨迹 66×88，Bloub 40 → 白团直径 80，齿轮 42 → 外径 84。
+static const int16_t BIG_TILE_Y = 233;
+static const int16_t BIG_TILE_R = 80;
+static const int16_t APP_HINT_Y = 356;
+
+// 两侧文字：沿圆边排成一圈字，字底落在同一条圆弧上，每个字按切线方向旋转 ——
+// 中文像印章的边款、英文像硬币的环文（字底朝外）。
+// 字号：标题把 30px 字形放大到约 40px，说明直接用 30px（原来是 22px）。
+// 放大靠绘制时缩放，不再多存一套大字号点阵 —— app 分区只剩 2.7MB，一套全字库要 4MB。
+static const float ARC_EDGE_R = 214.0f;  // 字底所在的圆（屏半径 233，留 19px 边）
+static const float TITLE_SCALE = 1.35f;  // 30px × 1.35 ≈ 40px
+static const float DESC_SCALE = 1.00f;   // 30px 原尺寸
+static const float ARC_GAP_DEG = 6.0f;   // 相邻两字之间留的圆心角（字距就是它）
+static const float ARC_SWEEP_DEG = 30.0f; // 翻页时文字从本侧下方转进来要走的角
+
+// 分页：滑动时长 + 底部圆点
+// 190ms 是「一帧 40ms 也至少能画 4 帧」的下限，再短就只剩两三帧，看着像闪一下。
+static const uint32_t HOME_SLIDE_MS = 190;
+static const int16_t DOT_Y = 438;
+static const int16_t DOT_GAP = 22;
+
+// 信息页：4 行读数。行距 66 让 30px 数值之间留出 36px 空隙，数字不会糊成一片；
+// 最后一行墨迹到 y≈379，正好让开 y=396 的底部提示。
+static const int16_t INFO_ROW_Y = 166;
+static const int16_t INFO_ROW_DY = 66;
+static const int16_t INFO_LABEL_X = 128;  // 标签左缘（y=166 处圆屏可用 x 从 10 起）
+static const int16_t INFO_VALUE_R = 338;  // 数值右缘（y=364 处圆屏可用到 x=426）
 
 // ---------------- 配色（和媒体页同一套）----------------
 static const uint16_t COL_BG = UI_RGB565(0, 0, 0);
@@ -54,7 +85,9 @@ static const int16_t BATT_BOX_W = BATT_BOX_X1 - BATT_BOX_X0 + 1;
 static const int16_t BATT_BOX_H = BATT_BOX_Y1 - BATT_BOX_Y0 + 1;
 
 // ---------------- 主页上的功能图标 ----------------
-// 加功能：apps.h 加枚举值 → 下面的 APPS[] 加一行 → main.cpp 加分支
+// 加功能：apps.h 加枚举值 → 下面的 APPS[] 加一行 → main.cpp 加分支。
+// 每页只显示一个，scale 按「墨迹高度 88 左右」配（原来是配直径 116 的底块，
+// 13/23/26 那组数放到 r=80 的底块里显小）。
 enum TileIcon : uint8_t
 {
   ICON_NOTE,
@@ -73,26 +106,12 @@ struct HomeTile
 
 static const HomeTile APPS[] =
 {
-  {APP_MEDIA, "媒体", "播放控制", ICON_NOTE, 13},
-  {APP_BLOUB, "Bloub", "眨眼小墨点", ICON_BLOB, 23},
-  {APP_SETTINGS, "设置", "屏幕亮度", ICON_GEAR, 26},
+  {APP_MEDIA, "媒体", "播放控制", ICON_NOTE, 22},
+  {APP_BLOUB, "Bloub", "眨眼小墨点", ICON_BLOB, 40},
+  {APP_SETTINGS, "设置", "屏幕亮度", ICON_GEAR, 42},
 };
 
 static const int16_t APP_COUNT = (int16_t)(sizeof(APPS) / sizeof(APPS[0]));
-
-// 一排图标得整个塞进圆屏：两个功能时 r=76 的大图标刚好，摆到三个就得各自瘦一圈。
-// 收不放的代价在说明文字上：三格摊开后外侧那格中心落在 x=99，六字说明宽 132px、
-// 左缘到 x=31，而 y≈364 那行屏幕的可用半宽只剩约 192px（x 从 41 起）——
-// 最后半个字会被圆屏的弧削掉。所以说明统一压到 4~5 个字（≤110px）。
-static const int16_t TILE_R = (APP_COUNT <= 2) ? 76 : 58;
-static const int16_t TILE_GAP = (APP_COUNT <= 2) ? 168 : 134;
-
-// 图标横向居中：只有一个功能时就在正中，将来一排多个时自动摊开
-static int16_t tileX(int index)
-{
-  const int16_t first = CX - (int16_t)((APP_COUNT - 1) * TILE_GAP) / 2;
-  return first + index * TILE_GAP;
-}
 
 static void drawTileIcon(const CjkSurface &s, const HomeTile &tile, int16_t cx, int16_t cy)
 {
@@ -114,7 +133,7 @@ static void drawTileIcon(const CjkSurface &s, const HomeTile &tile, int16_t cx, 
     break;
   }
   case ICON_GEAR:
-    // 齿轮按「齿顶半径」给尺寸：r=26 时外径 52，和 Bloub 团块（直径 46）看着一般大
+    // 齿轮按「齿顶半径」给尺寸：r=44 时外径 88，和 Bloub 白团（80）看着一般大
     ui::drawGearIcon(s, cx, cy, (float)tile.iconScale, COL_ACCENT);
     break;
   case ICON_NOTE:
@@ -133,6 +152,14 @@ static void drawBolt(const CjkSurface &s, int16_t cx, int16_t cy, uint16_t color
   ui::fillTriangleAA(s, cx - 2, cy + 7, cx + 4, cy - 1, cx + 0, cy - 1, color);
 }
 
+// 居中绘制：整行跟着 dy 上下走（翻页时整页竖向滑）
+static void drawCenteredAt(const CjkSurface &s, const CjkFont &font, int yTop, uint16_t color,
+                           const char *text, int16_t dy)
+{
+  const int w = cjkTextWidth(font, text);
+  cjkDrawText(s, (s.w - w) / 2, yTop + dy, font, color, text);
+}
+
 // ---------------- HomeFace ----------------
 
 void HomeFace::begin(Arduino_GFX *panel, Arduino_Canvas *canvas, Battery *bat)
@@ -141,6 +168,9 @@ void HomeFace::begin(Arduino_GFX *panel, Arduino_Canvas *canvas, Battery *bat)
   _canvas = canvas;
   _canvasGfx = canvas ? (Arduino_GFX *)canvas : panel;
   _bat = bat;
+
+  // 分页总数 = 信息页 1 页 + 每个功能各 1 页
+  _pageCount = (int16_t)(1 + APP_COUNT);
 
   // 抗锯齿混合要直接写像素，只有 rotation 0 的 canvas 帧缓冲才是连续 RGB565
   _surf.fb = (canvas && canvas->getRotation() == 0) ? canvas->getFramebuffer() : nullptr;
@@ -160,26 +190,6 @@ void HomeFace::flush()
 {
   if (_canvas)
     _canvas->flush();
-}
-
-void HomeFace::drawTiles()
-{
-  for (int16_t i = 0; i < APP_COUNT; i++)
-  {
-    const HomeTile &tile = APPS[i];
-    const int16_t x = tileX(i);
-
-    ui::fillCircleAA(_surf, x, TILE_Y, TILE_R, COL_TILE);
-    ui::strokeCircleAA(_surf, x, TILE_Y, TILE_R, 1.0f, COL_RING);
-    drawTileIcon(_surf, tile, x, TILE_Y);
-
-    // 文字按各自图标居中（以后一排多个功能时也对得上）
-    const int nameW = cjkTextWidth(FONT_TITLE, tile.name);
-    cjkDrawText(_surf, x - nameW / 2, NAME_Y, FONT_TITLE, COL_TEXT, tile.name);
-
-    const int descW = cjkTextWidth(FONT_BODY, tile.desc);
-    cjkDrawText(_surf, x - descW / 2, DESC_Y, FONT_BODY, COL_DIM, tile.desc);
-  }
 }
 
 // 一段文字「墨迹」的垂直中心（相对行顶）。百分比要和电池图标上下居中时必须按墨迹量：
@@ -207,9 +217,177 @@ static int16_t textInkMid(const CjkFont &font, const char *utf8)
   return (int16_t)((top + bottom) / 2);
 }
 
+// ---------------- 沿圆边排字 ----------------
+// 每个字单独定位 + 单独旋转：字底落在同一个半径（ARC_EDGE_R）上 = 一条圆弧基线，
+// 字的「下」朝向半径外，阅读方向沿切线。左列（θ≈180）从上往下读、右列（θ≈0）
+// 从下往上读 —— 这是「字底贴圆边」唯一自洽的排法（想让右列也从上往下读，
+// 就得把字镜像，那是另一回事）。
+// 间距全部用圆心角表示：字宽/半径 = 这个字占的角度，放大字号时弧长自然变宽，
+// 不用再去改任何像素常量。
+static void drawArcText(const CjkSurface &s, const CjkFont &font, const char *utf8,
+                        float centerDeg, float scale, float sweepDeg, uint16_t color)
+{
+  const float rad = 0.0174532925f;
+  const float R_REF = ARC_EDGE_R - 20.0f; // 估算字宽用的参考半径（字心大致在这圈）
+  const float gap = ARC_GAP_DEG * rad;
+
+  // 先量整列占多少角度，才能让它以 centerDeg 为轴居中
+  float total = 0.0f;
+  int16_t n = 0;
+  for (const char *p = utf8; *p;)
+  {
+    const CjkGlyph *g = cjkFind(font, cjkNextCodepoint(p));
+    if (!g || !g->w)
+      continue;
+    n++;
+    total += (float)g->adv * scale / R_REF;
+  }
+  if (!n)
+    return;
+  total += (float)(n - 1) * gap;
+
+  // θ 沿阅读方向递减：首字从 center + sweep + 总角一半 开始往回走
+  float theta = (centerDeg + sweepDeg) * rad + total * 0.5f;
+  float acc = 0.0f;
+  for (const char *p = utf8; *p;)
+  {
+    const CjkGlyph *g = cjkFind(font, cjkNextCodepoint(p));
+    if (!g || !g->w)
+      continue;
+
+    const float span = (float)g->adv * scale / R_REF;
+    const float tc = theta - acc - span * 0.5f;                  // 字心所在角度
+    const float rInk = ARC_EDGE_R - (float)g->h * scale * 0.5f;  // 字底压在 ARC_EDGE_R 上
+    const float px = (float)CX + rInk * cosf(tc);
+    const float py = (float)CY + rInk * sinf(tc);
+    // 局部 +x（阅读方向）指向 θ 递减，局部 +y（字底）指向半径外
+    cjkDrawGlyphRotated(s, font, g, px, py, tc - 1.5707963f, scale, color);
+
+    acc += span + gap;
+  }
+}
+
+// 一行读数：标签（22px 灰）+ 数值（30px），两段按墨迹中心对齐到 rowY + dy
+void HomeFace::drawInfoRow(int16_t rowY, const char *label, const char *value,
+                           uint16_t valueColor, int16_t dy)
+{
+  const int16_t labelTop = (int16_t)(rowY + dy - textInkMid(FONT_BODY, label));
+  cjkDrawText(_surf, INFO_LABEL_X, labelTop, FONT_BODY, COL_DIM, label);
+
+  const int16_t valueTop = (int16_t)(rowY + dy - textInkMid(FONT_TITLE, value));
+  const int vw = cjkTextWidth(FONT_TITLE, value);
+  cjkDrawText(_surf, INFO_VALUE_R - vw, valueTop, FONT_TITLE, valueColor, value);
+}
+
+void HomeFace::drawInfoPage(int16_t dy)
+{
+  drawCenteredAt(_surf, FONT_BODY, BRAND_Y, COL_DIMMER, "Orbis", dy);
+
+  const bool present = _bat && _bat->present();
+  const uint16_t mv = present ? _bat->millivolts() : 0;
+  char buf[24];
+
+  // 电量百分比已经在顶部常驻，这里给电压：能看出是不是刚拔电、充电充到哪一段
+  if (present && mv > 0)
+    snprintf(buf, sizeof(buf), "%u.%02u V", (unsigned)(mv / 1000u),
+             (unsigned)((mv % 1000u) / 10u));
+  else
+    snprintf(buf, sizeof(buf), "--");
+  drawInfoRow(INFO_ROW_Y, "电池", buf, COL_TEXT, dy);
+
+  // 已运行：millis() 只在复位时归零，一眼看出是不是刚重启过（也顺便当个秒表）
+  const uint32_t up = millis() / 1000u;
+  snprintf(buf, sizeof(buf), "%lu:%02lu:%02lu", (unsigned long)(up / 3600u),
+           (unsigned long)((up / 60u) % 60u), (unsigned long)(up % 60u));
+  drawInfoRow((int16_t)(INFO_ROW_Y + INFO_ROW_DY), "运行", buf, COL_TEXT, dy);
+
+  // 芯片温度：ESP32-S3 片内传感器，读数比环境高 10~20℃，只用来发现「烫了」。
+  // 字体里没有 ℃ / °，所以单位只能写 ASCII 的 C
+  const int tc = (int)(temperatureRead() + 0.5f);
+  snprintf(buf, sizeof(buf), "%d C", tc);
+  drawInfoRow((int16_t)(INFO_ROW_Y + 2 * INFO_ROW_DY), "温度", buf,
+              tc >= 70 ? COL_WARN : COL_TEXT, dy);
+
+  // 空闲堆：跑久了往下掉就是有泄漏，配合「运行」一起看
+  snprintf(buf, sizeof(buf), "%lu KB", (unsigned long)(ESP.getFreeHeap() / 1024u));
+  drawInfoRow((int16_t)(INFO_ROW_Y + 3 * INFO_ROW_DY), "内存", buf, COL_TEXT, dy);
+
+  // 默认页要告诉人「功能在两边」：不写这句，第一次上电的人只会盯着数据看
+  drawCenteredAt(_surf, FONT_BODY, HINT_Y, COL_DIMMER, "滑动切换功能", dy);
+}
+
+void HomeFace::drawAppPage(int16_t appIndex, int16_t dy, float sweepDeg, bool labels)
+{
+  if (appIndex < 0 || appIndex >= APP_COUNT)
+    return;
+
+  const HomeTile &tile = APPS[appIndex];
+  const int16_t cy = (int16_t)(BIG_TILE_Y + dy);
+
+  // 图标整块上下滑：旧页往上走、新页从下面进来。
+  // 整块滚出屏幕时连像素循环一起跳过 —— fillCircleAA 每次要跑 160×160 个 sqrtf
+  if (cy + BIG_TILE_R > 0 && cy - BIG_TILE_R < SCREEN_H)
+  {
+    ui::fillCircleAA(_surf, CX, cy, BIG_TILE_R, COL_TILE);
+    ui::strokeCircleAA(_surf, CX, cy, BIG_TILE_R, 1.0f, COL_RING);
+    drawTileIcon(_surf, tile, CX, cy);
+  }
+
+  // 文字不跟图标上下走：它沿圆边从下方转进来（sweepDeg 从 -80 收到 0）。
+  // 只有「停下来的那页」和「滑进来的那页」画文字 —— 两页的文字会撞在同一个圆环上，
+  // 旧页滑走时把文字直接丢掉，反正它 190ms 就没了
+  if (labels)
+  {
+    // 一边沿圆边转、一边从黑里亮起来：旧页的文字是直接丢掉的（两页会撞在同一个圆环上），
+    // 如果新页的字一上来就是全亮，那一帧看着像「文字跳到了下面」。
+    // 190ms 只有 4~5 帧，从接近全黑起步才盖得住这个硬切。
+    uint8_t t = 16;
+    if (sweepDeg != 0.0f)
+    {
+      float p = 1.0f - fabsf(sweepDeg) / ARC_SWEEP_DEG;
+      if (p < 0.0f)
+        p = 0.0f;
+      t = (uint8_t)(2.0f + 14.0f * p);
+    }
+    const uint16_t nameCol = (t >= 16) ? COL_TEXT : ui::dim565(COL_TEXT, t);
+    const uint16_t descCol = (t >= 16) ? COL_DIM : ui::dim565(COL_DIM, t);
+
+    // 左列中心 180°、右列 0°；同一个 sweep 取反号，两边才会一起从本侧下方转上来
+    drawArcText(_surf, FONT_TITLE, tile.name, 180.0f, TITLE_SCALE, sweepDeg, nameCol);
+    drawArcText(_surf, FONT_TITLE, tile.desc, 0.0f, DESC_SCALE, -sweepDeg, descCol);
+
+    if (dy == 0)
+      drawCenteredAt(_surf, FONT_BODY, APP_HINT_Y, COL_DIMMER, "轻触进入", 0);
+  }
+}
+
+void HomeFace::drawDots(int16_t active)
+{
+  // 当前页一个实心大点、其余小点。小点用 3px + COL_DIM：2px 在 466 屏上太暗，
+  // 远看只剩一个点，会让人以为总共只有一页
+  for (int16_t i = 0; i < _pageCount; i++)
+  {
+    const int16_t x = (int16_t)(CX + i * DOT_GAP - ((_pageCount - 1) * DOT_GAP) / 2);
+    if (i == active)
+      ui::fillCircleAA(_surf, x, DOT_Y, 4, COL_TEXT);
+    else
+      ui::fillCircleAA(_surf, x, DOT_Y, 3, COL_DIM);
+  }
+}
+
+void HomeFace::drawPage(int16_t page, int16_t dy, float sweepDeg, bool labels)
+{
+  if (page <= HOME_PAGE_INFO)
+    drawInfoPage(dy);
+  else
+    drawAppPage((int16_t)(page - HOME_PAGE_FIRST_APP), dy, sweepDeg, labels);
+}
+
 void HomeFace::drawBattery()
 {
-  // 整块擦掉再画：电量数字位数会变，留着上一帧的残影比多擦几个像素难看得多
+  // 整块擦掉再画：电量数字位数会变，留着上一帧的残影比多擦几个像素难看得多。
+  // 擦除框固定不动（局部推屏就靠这个位置），而且它画在所有页之后 ——
+  // 竖向翻页时图标从它后面经过，不能被盖住。
   ui::fillRect(_surf, BATT_BOX_X0, BATT_BOX_Y0, BATT_BOX_W, BATT_BOX_H, COL_BG);
 
   const bool present = _bat && _bat->present();
@@ -317,21 +495,98 @@ void HomeFace::render()
   // 纯黑铺底，不画外圈：AMOLED 上黑就是「不发光」，让屏幕自己那条物理圆边当边界
   _canvasGfx->fillScreen(COL_BG);
 
-  // 主页不显示 BLE 状态（蓝牙只在媒体页里才启动），顶部只有居中的电量指示 + 一行品牌字
-  drawBattery();
-  ui::drawCentered(_surf, FONT_BODY, BRAND_Y, COL_DIMMER, "Orbis");
+  // 条件用 _animating 而不是 _off：动画第一帧 _off 还是 0（k≈0），
+  // 只看 _off 会走单页分支，目标页就不画了，圆点却已经跳过去了
+  if (_animating || _off != 0)
+  {
+    // 旧页整块往上/往下滑走，新页从另一侧滑进来（两者正好相距一屏）。
+    // 文字只在新页上出现，并且带 sweep —— 它沿圆边从「新页进来那一侧」转进最终位置：
+    // 往上翻时新页从下面来，文字也从下往上转；往下翻时反过来
+    const int16_t ady = (int16_t)(_off < 0 ? -_off : _off);
+    const float sign = (_toDy0 > 0) ? -1.0f : 1.0f;
+    const float sweep = sign * (float)ARC_SWEEP_DEG * (1.0f - (float)ady / (float)SCREEN_H);
+    drawPage(_animFrom, _off, 0.0f, false);
+    drawPage(_animTo, (int16_t)(_off + _toDy0), sweep, true);
+  }
+  else
+  {
+    drawPage(_page, 0, 0.0f, true);
+  }
 
-  drawTiles();
-  ui::drawCentered(_surf, FONT_BODY, HINT_Y, COL_DIMMER, "轻触图标进入");
+  // 电量固定不动，而且画在页之后：竖向翻页时图标会从它后面经过，不能被盖住
+  drawBattery();
+
+  // 圆点固定不动：它属于整个分页容器，不属于某一页。
+  // 过半才翻点，和页面一起到位；一开始就翻会显得「点跑在页面前面」
+  int16_t dotActive = _page;
+  if (_animating)
+  {
+    const int16_t half = (int16_t)(SCREEN_H / 2);
+    const bool passed = (_toDy0 > 0) ? (_off < -half) : (_off > half);
+    dotActive = passed ? _animTo : _animFrom;
+  }
+  drawDots(dotActive);
 
   flush();
   _batRev = _bat ? _bat->revision() : 0;
+  _lastSec = millis() / 1000;
+}
+
+void HomeFace::swipe(int8_t dir)
+{
+  if (!_canvasGfx || _animating)
+    return;
+
+  const int16_t next = (int16_t)(_page + dir);
+  if (next < 0 || next >= _pageCount)
+  {
+    // 到头了：不做回弹。手指滑到边界时「什么都不发生」比弹一下更省事，
+    // 而且底部圆点已经说明了页数
+    Serial.printf("[UI] home 页边界 dir=%d page=%d/%d\n", dir, _page, _pageCount);
+    return;
+  }
+
+  _animFrom = _page;
+  _animTo = next;
+  // dir=+1（下一功能）：旧页往上走、新页从下面进来；反过来从上面进来
+  _toDy0 = (dir > 0) ? SCREEN_H : (int16_t)(-SCREEN_H);
+  _off = 0;
+  _animT0 = millis();
+  _animating = true;
+
+  // 立刻出第一帧：不能等下一次 loop，否则手指松开后屏幕上会有一段静止
+  render();
+  Serial.printf("[UI] home 切页 %d -> %d\n", _animFrom, _animTo);
 }
 
 void HomeFace::tick()
 {
   if (!_canvasGfx)
     return;
+
+  if (_animating)
+  {
+    const uint32_t el = millis() - _animT0;
+    if (el >= HOME_SLIDE_MS)
+    {
+      _animating = false;
+      _page = _animTo;
+      _off = 0;
+      render();
+      return;
+    }
+
+    // easeOutCubic：起步快、收尾慢。线性平移看着像「整块匀速挪过去」，
+    // 不像「甩一下停住」；4~5 帧的预算也只够骗过眼睛
+    float k = (float)el / (float)HOME_SLIDE_MS;
+    const float inv = 1.0f - k;
+    k = 1.0f - inv * inv * inv;
+
+    const int16_t total = (int16_t)((_animTo > _animFrom) ? -SCREEN_H : SCREEN_H);
+    _off = (int16_t)((float)total * k);
+    render();
+    return;
+  }
 
   // 静态页：只有 invalidate() 之后才画一帧
   if (_forceDraw)
@@ -343,6 +598,18 @@ void HomeFace::tick()
 
   if (!_bat)
     return;
+
+  // 信息页的「运行时长」每秒都在走，整页重绘一次。
+  // 40ms 推屏、1s 一次，占空比 4%，比再切一块局部脏区省事得多
+  if (_page == HOME_PAGE_INFO)
+  {
+    const uint32_t sec = millis() / 1000;
+    if (sec != _lastSec)
+    {
+      render();
+      return;
+    }
+  }
 
   bool dirty = false;
   if (_bat->revision() != _batRev)
@@ -381,16 +648,28 @@ void HomeFace::tick()
 
 AppId HomeFace::onTouch(int16_t x, int16_t y)
 {
-  for (int16_t i = 0; i < APP_COUNT; i++)
-  {
-    const int16_t dx = x - tileX(i);
-    const int16_t dy = y - TILE_Y;
-    const int16_t r = TILE_R + TILE_HIT_PAD;
-    if ((int32_t)dx * dx + (int32_t)dy * dy <= (int32_t)r * r)
-    {
-      Serial.printf("[UI] home tile %d -> app %d\n", i, (int)APPS[i].app);
-      return APPS[i].app;
-    }
-  }
-  return APP_NONE;
+  // 信息页没有可点的东西；滑动途中也别响应（手指还没离开屏幕）
+  if (_page == HOME_PAGE_INFO || _off != 0)
+    return APP_NONE;
+
+  // 顶部那一带是电量 + 品牌字，点了不该进功能
+  if (y < 110)
+    return APP_NONE;
+
+  // 底部圆点那一行是「页码」，不是按钮：点它什么都不做，别让它顺手进功能
+  if (y > 420)
+    return APP_NONE;
+
+  // 一页只有一个功能，所以不要求命中图标 —— 图标、左侧标题、右侧说明、
+  // 甚至它们之间的空白都算。文字挪到两侧以后，「半径 180 的圆」已经盖不住
+  // 贴在圆边上的那两列了（x≈24 处离圆心 209），干脆放宽成整页。
+  // x 没用到，留着是为了和 apps 里其它页面的 onTouch(x, y) 签名一致
+  (void)x;
+
+  const int16_t idx = (int16_t)(_page - HOME_PAGE_FIRST_APP);
+  if (idx < 0 || idx >= APP_COUNT)
+    return APP_NONE;
+
+  Serial.printf("[UI] home page %d -> app %d\n", _page, (int)APPS[idx].app);
+  return APPS[idx].app;
 }
