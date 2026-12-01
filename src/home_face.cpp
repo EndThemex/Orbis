@@ -44,11 +44,12 @@ static const int16_t LOW_BATT_PCT = 15;  // 低于这个电量换成琥珀色
 
 // 局部重绘框。整组以 CX 为中心，最宽的一格是「100%」（59px）+ 间距 + 图标（37px）
 // = 104px，所以 x 只需 181~285；框再往外放 10px 余量，清底色时不会啃到别的元素。
-// 起点取偶数、宽度取偶数，QSPI 按 16bit 打包时不会留半个像素。
+// 四边都要落在偶数格上：CO5300 的 CASET/RASET 只认偶数边界，宽或高带奇数时
+// 面板会把窗口对齐到偶数像素，整块内容跟着挪一格（局部刷新独有的错位）。
 static const int16_t BATT_BOX_X0 = 170;
 static const int16_t BATT_BOX_Y0 = 56;
 static const int16_t BATT_BOX_X1 = 295;
-static const int16_t BATT_BOX_Y1 = 86;
+static const int16_t BATT_BOX_Y1 = 87;   // 86 时高度 31 是奇数，补一行凑成 32
 static const int16_t BATT_BOX_W = BATT_BOX_X1 - BATT_BOX_X0 + 1;
 static const int16_t BATT_BOX_H = BATT_BOX_Y1 - BATT_BOX_Y0 + 1;
 

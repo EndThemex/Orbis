@@ -46,7 +46,11 @@ static const int16_t BTN_PLAY_R = 42;
 // 歌名 / 歌手 / 专辑放不下时不再用省略号截断，改为窗口内横向滚动。
 // 滚动只重绘那条文字带子（不整屏重绘、不整屏 flush），否则 40px 文字以
 // 30fps 走路会把 BLE 和 QSPI 总线全吃满。
-static const int16_t SCROLL_W = 336;          // 滚动窗口宽度（居中，不压到进度环）
+// 滚动窗口宽度（居中，不压到进度环）。
+// 取偶数是有原因的：这 336→338 的差别不是审美，而是 CO5300 的 CASET 起点和窗口
+// 宽度都必须是偶数（见 flushRect 的注释），(SCREEN_W - SCROLL_W) / 2 才会落在偶数
+// 列上；336 时起点是 65，推屏窗口整体右移半格，滚动文字会糊成一片斜条。
+static const int16_t SCROLL_W = 338;
 static const int16_t SCROLL_INSET = 4;        // 起笔留白，避免首字左侧溢出被切
 static const int16_t SCROLL_SPEED = 34;       // 滚动速度 px/s
 static const int16_t SCROLL_GAP = 56;         // 两轮文字之间的空隙
@@ -63,8 +67,9 @@ static const float DEG2RAD_F = 0.0174532925f;      // 角度 → 弧度
 static const float RING_TIP_MARGIN_DEG = 1.0f;     // 弧尖两侧多补的角度（约 4px）
 static const float RING_REDRAW_DEG = 6.0f;         // 单帧跳变超过这个角度就整屏重绘
 
-// 局部推屏暂存：宽上限取时间文字矩形（176），高上限取进度环脏矩形（8° 弧约 40px）。
-// 脏矩形按行拷成连续位图后再交给面板，写入量才跟「真正变化的像素」成正比。
+// 局部推屏暂存：宽上限取时间文字矩形（176），高上限取进度环脏矩形（8° 弧约 40px，
+// 四边再对齐到偶数格最多各多 1px → 42）。脏矩形按行拷成连续位图后再交给面板，
+// 写入量才跟「真正变化的像素」成正比。
 static const int16_t STAGE_W = 176;
 static const int16_t STAGE_H = 48;
 
@@ -363,6 +368,10 @@ void MediaFace::paintMarquee(int slot, bool toPanel)
     cjkDrawTextSubpixel(band, x + SCROLL_INSET, 0, font, m.color, m.text, subpx);
   }
 
+  // bw / bh 都是偶数（SCROLL_W 是偶数，字体行高 30 / 40 也是偶数），m.yTop 由布局
+  // 常量给（138 / 208 / 240，全是偶数），所以这块窗口天然满足 CO5300 的偶数边界：
+  // 起笔列 = (466 - bw) / 2 必为偶数列。改 SCROLL_W 或挪文字行时必须保持这个约束，
+  // 否则这里直接推 _bandBuf 就会和面板窗口差半格（画布内容却是对的，整屏重绘才正常）。
   const int16_t x0 = (SCREEN_W - bw) / 2;
   const int16_t y0 = m.yTop;
 
@@ -590,6 +599,14 @@ void MediaFace::render(const MediaInfo &info, AmsLinkState link)
 // 这里只推脏矩形本身：源的跨行不连续（stride 是 SCREEN_W），而 Arduino_TFT 的
 // draw16bitRGBBitmap 会把源指针当连续 w*h 像素读，直接从 fb 里取子矩形会让第二行
 // 起整体错位，所以先按行拷进暂存缓冲，再一次推成连续位图。
+//
+// ---- 为什么四条边都要对齐到偶数 ----
+// CO5300 的 CASET / RASET 只按偶数像素格寻址（面板内部会把窗口边界对齐到偶数），
+// 起点或宽高是奇数时，面板的窗口和我们推过去的像素就错开 1 行 / 1 列：
+// 内容没丢，但整块被挪了一格，块内和块外的接缝处看得见「错位」。
+// 整屏 flush 因为恒为 (0,0,466,466) 一直是对的，所以症状是「静态正常、一动就歪」。
+// 进度环的脏矩形是浮点包围盒算出来的，x0 / y0 / 宽 / 高 随机带奇数，正好踩这个坑；
+// 时间文字和滚动带区本身是偶数，但统一在这里兜底，以后改布局也不必再想这件事。
 void MediaFace::flushRect(int16_t x, int16_t y, int16_t w, int16_t h)
 {
   if (!_surf.fb || !_panel || w <= 0 || h <= 0)
@@ -612,11 +629,19 @@ void MediaFace::flushRect(int16_t x, int16_t y, int16_t w, int16_t h)
   if (w <= 0 || h <= 0)
     return;
 
-  // 偶数对齐：QSPI 按 16bit 打包像素，偶起点的偶宽窗口不会有半个像素的余量
-  x &= ~1;
-  w = (int16_t)((w + 1) & ~1);
-  if (x + w > SCREEN_W)
-    w = SCREEN_W - x;
+  // 四边向外扩到偶数格：上 / 左向下取偶，下 / 右向上取偶。
+  // 多出来的那一列 / 一行照抄 framebuffer 里的内容（那里本来就是要显示的像素），
+  // 所以扩出来不会带进任何旧内容。
+  int16_t x1 = (int16_t)((x + w - 1) | 1);
+  int16_t y1 = (int16_t)((y + h - 1) | 1);
+  if (x1 > SCREEN_W - 1)
+    x1 = SCREEN_W - 1;
+  if (y1 > SCREEN_H - 1)
+    y1 = SCREEN_H - 1;
+  x = (int16_t)(x & ~1);
+  y = (int16_t)(y & ~1);
+  w = (int16_t)(x1 - x + 1);
+  h = (int16_t)(y1 - y + 1);
 
   if (_stageBuf && w <= STAGE_W && h <= STAGE_H)
   {
@@ -627,7 +652,8 @@ void MediaFace::flushRect(int16_t x, int16_t y, int16_t w, int16_t h)
     return;
   }
 
-  // 暂存缓冲不可用/矩形超限：退回整行宽推屏（源是整行连续，可以直接传指针）
+  // 暂存缓冲不可用/矩形超限：退回整行宽推屏（源是整行连续，可以直接传指针；
+  // 起点 0、宽 SCREEN_W = 466 也是偶数，满足面板的窗口对齐要求）
   _panel->draw16bitRGBBitmap(0, y, _surf.fb + (size_t)y * SCREEN_W, SCREEN_W, h);
 }
 

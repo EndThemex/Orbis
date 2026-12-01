@@ -225,12 +225,18 @@ void SettingsFace::flushBox(int16_t x0, int16_t y0, int16_t x1, int16_t y1)
   if (!_surf.fb || !_panel)
     return; // 没有画布时绘制直接落在面板上，不用再推
 
-  // 偶数对齐：QSPI 按 16bit 打包像素，奇起点的窗口每行都差半个像素、误差逐行累加，
-  // 整块会被拉成斜条。上面三块脏区本来就是偶起点 / 偶宽，这里再兜一次底。
+  // 四边向外扩到偶数格：CO5300 的 CASET / RASET 都只按偶数像素格寻址，奇数边界会让
+  // 面板窗口和推过去的像素错开 1 行/1 列（半像素误差逐行累加时还会拉成斜条，太阳那次
+  // 就是这么废的）。上面三块脏区本来就落在偶数格上，这里再兜一次底；多出来的列/行照抄
+  // framebuffer，带不进旧内容。
   x0 = (int16_t)(x0 & ~1);
+  y0 = (int16_t)(y0 & ~1);
   x1 = (int16_t)(x1 | 1);
+  y1 = (int16_t)(y1 | 1);
   if (x1 > SCREEN_W - 1)
     x1 = SCREEN_W - 1;
+  if (y1 > SCREEN_H - 1)
+    y1 = SCREEN_H - 1;
 
   int16_t w = x1 - x0 + 1;
   if (w > STAGE_W)
@@ -238,17 +244,19 @@ void SettingsFace::flushBox(int16_t x0, int16_t y0, int16_t x1, int16_t y1)
 
   if (!_stage)
   {
-    // 暂存没了就只能整行推（源是整行连续，可以直接传指针）
+    // 暂存没了就只能整行推（源是整行连续，可以直接传指针；宽 466 也是偶数）
     _panel->draw16bitRGBBitmap(0, y0, _surf.fb + (size_t)y0 * _surf.w, _surf.w, y1 - y0 + 1);
     return;
   }
 
-  // 高度可能超过暂存（太阳那块 75 行 > 滑块那块 49 行），按 STAGE_H 分带推
-  for (int16_t y = y0; y <= y1; y += STAGE_H)
+  // 高度可能超过暂存（太阳那块 76 行 > 滑块那块 50 行），按偶数高度分带推：
+  // 带高取奇数的话，每条带的窗口又会踩上面那条偶数边界的坑
+  const int16_t band = (int16_t)(STAGE_H & ~1);
+  for (int16_t y = y0; y <= y1; y += band)
   {
     int16_t h = y1 - y + 1;
-    if (h > STAGE_H)
-      h = STAGE_H;
+    if (h > band)
+      h = band;
     for (int16_t row = 0; row < h; row++)
       memcpy(_stage + (size_t)row * w, _surf.fb + (size_t)(y + row) * _surf.w + x0,
              (size_t)w * 2);

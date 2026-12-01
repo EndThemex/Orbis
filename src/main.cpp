@@ -3,6 +3,9 @@
 
 #include <TouchDrvCSTXXX.hpp>
 
+#include "driver/gpio.h"
+#include "esp_sleep.h"
+
 #include "ams_client.h"
 #include "apps.h"
 #include "axp2101.h"
@@ -55,6 +58,16 @@ static uint32_t lastBootClickMs = 0;
 // PWR 键手势参数：双击息屏/亮屏，单击不响应，长按仍是 PMU 硬件关机
 #define PWR_DOUBLE_CLICK_MS 550 // 两击之间的最大间隔（含第一击按住的时间）
 #define PWR_CLICK_GUARD_MS 30   // 同一次按下被重复上报时的保护
+
+// 息屏后的休眠节拍。PWRKEY 中断没有引脚接到 ESP32（只进 PMU），双击只能
+// 靠定时醒来读 IRQ_ST1；IRQ 是锁存的，漏不了边沿，但两次「按下」锁存的是同
+// 一个 bit，醒来太晚的话快速双击会被合并成一次单击 —— 所以取 100ms，
+// 既能让手快的双击分成两拍读到，亮屏延迟也压在 100ms 以内。
+#define SLEEP_TICK_US 100000
+
+// 实测发现 light sleep 唤醒后屏是花的 / 崩在 PSRAM 上，就把它改成 0：
+// 退回「只睡屏、CPU 降频」，功能不受影响，只是省得少一点。
+#define LIGHT_SLEEP_ENABLE 1
 
 static void initDisplay()
 {
@@ -207,12 +220,16 @@ static void initTouch()
 // ---------------- 屏幕开关 ----------------
 // 官方例程（04_LVGL_AXP2101_ADC_Data 与综合项目）就是靠 AXP2101 的 PWRKEY 中断
 // 触发 toggleBacklight：AMOLED 亮度写 0 即整屏黑，恢复时写回 CLOCK_BRIGHTNESS。
+//
+// 但「亮度 0」只是不发光的黑：CO5300 仍在正常模式扫描，QSPI 时钟和面板 DC-DC
+// 照常工作，屏这一块还能白吃好几 mA。要真省电得发 DISPOFF + SLPIN（0x28/0x10）。
 static void screenSleep()
 {
   if (!screenOn)
     return;
   screenOn = false;
-  gfx->setBrightness(0);
+  gfx->setBrightness(0); // 先变黑再让面板睡，免得看到「亮着突然断电」的闪
+  gfx->displayOff();     // 内部两段 delay 共 240ms，息屏路径上无感
   Serial.println("[PWR] screen off");
 }
 
@@ -221,7 +238,22 @@ static void screenWake()
   if (screenOn)
     return;
   screenOn = true;
-  // 息屏期间没跑 tick()，先在黑屏下补画一帧再恢复亮度，避免闪出旧画面
+  gfx->displayOn(); // DISPON + SLPOUT，同样各带 120ms 等待
+
+  // SLPIN 会把这几条打回上电默认值，而 displayOn() 只发 0x29/0x11，不补的话
+  // 唤醒后是花屏或全黑（QSPI 模式一旦掉回单线就什么都推不上去）。
+  // 值与 co5300_init_operations 保持一致，改初始化表时这里要同步。
+  bus->beginWrite();
+  bus->writeC8D8(0xFE, 0x00); // 回到用户命令页
+  bus->writeC8D8(0xC4, 0x80); // SPI mode control → QSPI
+  bus->writeC8D8(0x3A, 0x55); // 16bit/pixel
+  bus->writeC8D8(0x53, 0x20); // CTRL Display1
+  bus->writeC8D8(0x63, 0xFF); // HBM 亮度上限
+  bus->endWrite();
+
+  // 息屏期间没跑 tick()，先在黑屏下补画一帧再恢复亮度，避免闪出旧画面。
+  // 顺带把电量刷一次：息屏几小时后醒来，图标不能还是睡前那个数。
+  battery.poll();
   invalidateActive();
   tickActive();
   // 恢复的是「设置页里调的亮度」，不是编译期的 CLOCK_BRIGHTNESS
@@ -409,6 +441,61 @@ static void pollPowerKey()
     screenWake();
 }
 
+// ---------------- 息屏休眠 ----------------
+// 息屏后能不能让 CPU 一起睡，取决于三件事：
+//   1. 媒体页连着 iPhone —— light sleep 会连带停掉 BT 控制器，链路必断；
+//   2. 插着 USB —— Serial 走 USB-CDC，USB PHY 一断电串口就掉线，调试时很难受；
+//   3. 屏幕本来就是亮的。
+// 剩下的场景（主页/设置/Bloub 息屏、电池供电）才是真正需要省电的时候。
+static bool canLightSleep()
+{
+  if (screenOn)
+    return false;
+  if (currentApp == APP_MEDIA)
+    return false;
+  if (battery.plugged())
+    return false;
+  return LIGHT_SLEEP_ENABLE != 0;
+}
+
+// 息屏后的一轮：进 light sleep → 醒来处理唤醒源 → 回到 loop。
+// 唤醒有三条路：TP_INT（手指按下拉低）、BOOT（按下拉低）、100ms 定时器。
+// 就算触摸/按键的 GPIO 唤醒因为芯片侧行为不灵，定时器醒来那一下也会补
+// 一次 pollTouch / pollBootButton，最多迟一个节拍，不至于「叫不醒」。
+static void lightSleepTick()
+{
+  // S3 的 GPIO 唤醒只认电平，两个键都是「按下拉低」，正好匹配
+  gpio_wakeup_enable((gpio_num_t)TP_INT, GPIO_INTR_LOW_LEVEL);
+  gpio_wakeup_enable((gpio_num_t)BOOT_BTN, GPIO_INTR_LOW_LEVEL);
+  esp_sleep_enable_gpio_wakeup();
+  esp_sleep_enable_timer_wakeup(SLEEP_TICK_US);
+
+  // canvas 的 434KB framebuffer 在 8MB OPI PSRAM 上。light sleep 默认会断掉
+  // VDD_SDIO，PSRAM 既没电也不刷新，唤醒后访问它就是野指针 —— 这不是「画面
+  // 内容旧了」的问题，而是内存本身不可用。保持供电后它会进 self-refresh，
+  // 代价约 0.5~1mA，换来醒来能安全整帧重绘。
+  esp_sleep_pd_config(ESP_PD_DOMAIN_VDDSDIO, ESP_PD_OPTION_ON);
+
+  esp_light_sleep_start();
+
+  gpio_wakeup_disable((gpio_num_t)TP_INT);
+  gpio_wakeup_disable((gpio_num_t)BOOT_BTN);
+
+  // 不查「是哪个脚唤醒的」：esp_sleep_get_gpio_wakeup_status() 被
+  // SOC_GPIO_SUPPORT_DEEPSLEEP_WAKEUP 包着，S3 上根本没有这个 API（那是给
+  // 支持 deep sleep GPIO 唤醒的芯片用的，S3 走 ext1）。醒来直接按原来的
+  // 轮询逻辑处理，谁真的按下了谁自己会结算 —— 噪声导致的瞬时低电平也不会误亮屏。
+  lastTouchPollMs = 0;
+  pollTouch();      // 内部走「黑屏时只点亮、不把这一下透传给界面」的分支
+
+  // BOOT 必须交给 pollBootButton 走统一的边沿/时长判定，不能在这里直接
+  // screenWake：那样松手会被当成一次正常单击，从功能页退回主页。
+  pollBootButton();
+
+  pollPowerKey(); // 双击亮屏在这里结算
+  battery.poll(); // 2s 限流，醒来顺手刷新电量
+}
+
 void setup()
 {
   Serial.begin(115200);
@@ -434,6 +521,13 @@ void setup()
 
 void loop()
 {
+  // 息屏且条件允许：屏幕已 SLPIN，CPU 也睡下去，只按唤醒节拍处理输入
+  if (canLightSleep())
+  {
+    lightSleepTick();
+    return;
+  }
+
   // 主页期间不跑 AMS（蓝牙没启动/已挂起），省掉每轮的状态机开销
   if (currentApp == APP_MEDIA)
     ams.loop();
@@ -443,6 +537,6 @@ void loop()
   pollTouch();
   if (screenOn)
     tickActive();
-  // 5ms 让 UI 的 30fps 节拍更准（tick 内部自己按帧限流，不会多画）
-  delay(5);
+  // 亮屏 5ms 让 UI 的 30fps 节拍更准；黑屏（媒体页/插着 USB 那两种）没必要那么勤
+  delay(screenOn ? 5 : 20);
 }

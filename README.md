@@ -65,7 +65,7 @@ docs/                   # 预览图与巡检资料
 使用流程：开机先显示**主页**（品牌字 + 功能图标，**此时蓝牙还没启动**），轻触「媒体」图标才进媒体页、
 同时把 BLE 拉起来开始广播；在 iPhone 的「设置 → 蓝牙」里选 `Orbis`，若弹出配对码，屏幕会用 52px 数字显示
 （`在 iPhone 上输入此配对码`），配对完成后显示当前播放，点屏幕底部三个圆钮控制上一首 / 播放暂停 / 下一首；
-**单击 BOOT 键随时退回主页**（退出时停广播并断开 iPhone；黑屏时按 BOOT 只点亮屏幕，不切页），**双击 PWR 键亮灭屏**。
+**单击 BOOT 键随时退回主页**（退出时停广播并断开 iPhone；黑屏时按 BOOT 只点亮屏幕，不切页），**双击 PWR 键亮灭屏**（息屏后面板和 CPU 一起睡，摸屏或按 BOOT 也能叫醒）。
 点主页的「设置」图标进亮度页，拖动滑块调屏幕亮度（松手存 NVS，重启保持）。
 
 串口正常输出（主页 + 进媒体页）：
@@ -205,8 +205,43 @@ docs/                   # 预览图与巡检资料
   跟拔电池现象一样。`initPmu()` 没动过 `0x27`，所以现在就是**默认 6s**。
   想改时长就写 `REG 0x27` 这两位；想「立即关机」则由软件写 `REG 0x10 bit0 = 1`。
   （另有 16s 超长按强切，由 `REG 0x10 bit2` 控制，默认关闭。）
-- 息屏只是 `setBrightness(0)`（AMOLED 不发光即全黑），唤醒前先 `invalidate()` + 补一帧再恢复亮度。
+- 息屏是**两级**的：先 `setBrightness(0)` 变黑，再 `displayOff()` 发 DISPOFF + SLPIN（`0x28`/`0x10`），
+  面板从正常扫描掉到待机。只关亮度不够 —— AMOLED 黑屏时像素不发光，但驱动 IC、QSPI 和
+  DC-DC 照常工作，还能白吃好几 mA。
+- 亮屏要先把 SLPIN 打回默认的几个寄存器补回去（`0xC4`=QSPI、`0x3A`=16bit、`0x53`/`0x63`），
+  再 `invalidate()` + 补一帧，最后才恢复亮度，否则唤醒后是花屏或全黑。
+- 息屏后 CPU 也跟着进 **light sleep**（详见下面「息屏省电」一节）：触摸/BOOT 按下拉低即醒，
+  PWR 双击靠 100ms 定时器醒来读 `IRQ_ST1` 结算。
 - 状态里没有「待机超时自动息屏」，只有明确的双击才会黑屏。
+
+### 息屏省电（light sleep）
+
+息屏后 `loop()` 走 `canLightSleep()` → `lightSleepTick()`，屏幕 SLPIN 之外再让 CPU 睡下去：
+
+| 场景 | 屏 | CPU | 说明 |
+|---|---|---|---|
+| 主页 / 设置 / Bloub 息屏，电池供电 | SLPIN | light sleep，100ms 一拍 | 真正要省电的场景 |
+| 媒体页息屏 | SLPIN | 不睡 | BLE 链路在 light sleep 里必断，息屏听歌就废了 |
+| 息屏但插着 USB | SLPIN | 不睡 | `Serial` 走 USB-CDC，USB PHY 断电会让串口掉线重连 |
+
+唤醒源有三条，任何一条都能把屏幕叫回来：
+
+- **TP_INT（GPIO11）**、**BOOT（GPIO0）**：两者都是「按下拉低」，配成 `GPIO_INTR_LOW_LEVEL` 直接唤醒；
+- **100ms 定时器**：PWR 键接在 AXP2101 的 PWRKEY 上，IRQ 没有引脚接到 ESP32，只能定时醒来读
+  `IRQ_ST1`。IRQ 是锁存的不会漏边沿，但两次「按下」锁存的是同一个 bit，醒来太晚会把快速双击
+  合并成单击 —— 所以节拍取 100ms。
+
+三个容易踩的点：
+
+- **PSRAM 必须保持供电**：canvas 的 434KB framebuffer 在 8MB OPI PSRAM 上，light sleep 默认断
+  VDD_SDIO，PSRAM 没电也不刷新，唤醒后访问它就是野指针（不是「内容旧了」，是内存本身不可用）。
+  进睡前 `esp_sleep_pd_config(ESP_PD_DOMAIN_VDDSDIO, ESP_PD_OPTION_ON)` 让它进 self-refresh，
+  代价约 0.5~1mA。
+- **定时器醒来是兜底**：即使触摸芯片的 INT 行为不如预期，每拍也会补一次 `pollTouch()` /
+  `pollBootButton()`，最多迟 100ms，不会「叫不醒」。
+- **实测**：拿 USB 电流表看息屏电流（电池供电、拔掉 USB，否则走的是「不睡」那条分支）。
+  如果唤醒后花屏或崩在 PSRAM 上，把 `main.cpp` 的 `LIGHT_SLEEP_ENABLE` 改成 0 即可退回
+  「只睡屏」的版本，功能不受影响。
 
 ## 设置页
 
@@ -522,7 +557,10 @@ python tools/preview_bloub.py --out docs               # README 用图
 - 亮度可以在设置页里调（20~255，存 NVS，重启保持），但**只有这一项设置**；对比度还没动，
   面板支持 `gfx->setContrast(CO5300_LowContrast~HighContrast)`
   （WCE 寄存器，提升对比度，深色背景上文字更利），需要时在 `initDisplay()` 里加一行。
-- 息屏只关亮度（`setBrightness(0)`），没有进 sleep；后续可接 AXP2101 降功耗 + 抬腕/触摸唤醒。
+- 息屏已经做了两级省电：面板 SLPIN + CPU light sleep（见「息屏省电」一节）。还没做的：
+  息屏时把 BLE 协议栈 `deinit()`、触摸芯片进低功耗扫描（`0xD10F`）—— 后者要注意
+  SensorLib 的 `touch.sleep()` 会把 IRQ/RST 改成 open-drain，之后就再也唤不醒了，
+  只能自己发低功耗扫描命令。抬腕亮屏同理，得先接 QMI8658。
 - 电量指示只在主页。媒体页 / Bloub 页没有电池图标 —— 那两页是全屏绘制 + 自己的局部刷新节奏，
   加图标要各自维护一块脏区，暂时没做。另外 AXP2101 的 `0xA4` 电量计要**走完一次完整充放**
   才学得准，之前按电压插值兜底，所以新板子前几天的百分比只能当参考。

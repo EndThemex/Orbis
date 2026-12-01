@@ -1490,11 +1490,20 @@ void BloubFace::flushRect(const Rect &r)
   if (w <= 0 || h <= 0)
     return;
 
-  // 偶数对齐：QSPI 按 16bit 打包像素，偶起点 + 偶宽不会有半个像素的余量
-  x &= ~1;
-  w = (int16_t)((w + 1) & ~1);
-  if (x + w > SCREEN_W)
-    w = SCREEN_W - x;
+  // 四边向外扩到偶数格：CO5300 的 CASET/RASET 只按偶数像素格寻址，起点或宽高
+  // 带奇数时面板窗口会和推过去的像素错开 1 行/1 列（块整体挪一格 = 看得见的错位，
+  // 但整屏 flush 永远是 (0,0,466,466) 所以看不出来）。多的那一列/行照抄 framebuffer，
+  // 带不进旧内容。
+  int16_t x1 = (int16_t)((x + w - 1) | 1);
+  int16_t y1 = (int16_t)((y + h - 1) | 1);
+  if (x1 > SCREEN_W - 1)
+    x1 = SCREEN_W - 1;
+  if (y1 > SCREEN_H - 1)
+    y1 = SCREEN_H - 1;
+  x = (int16_t)(x & ~1);
+  y = (int16_t)(y & ~1);
+  w = (int16_t)(x1 - x + 1);
+  h = (int16_t)(y1 - y + 1);
 
   if (_stageBuf && w <= STAGE_W && h <= STAGE_H)
   {
