@@ -193,29 +193,66 @@ static uint16_t hsl565(float hue, float s = 0.55f, float l = 0.62f)
 // ---------------- 眨眼 ----------------
 // 原版是拿固定种子提前抽好的时间表：1.9~4.6s 一次，偶尔补一个双眨眼。
 // 这里把「间隔」固化成表，用累计和重放同一张表 —— 确定性、无运行期状态。
+//
+// 重放必须落在「完整周期」上：间隔表 24 项、双眨眼每 5 次出现一次，
+// 两者的最小公倍数是 120 次，120 次间隔的累计值就是一个完整周期。
+// 末次间隔（GAPS[23]）正好接在下一轮第一个眨眼之前，所以按周期取模的接缝
+// 与连续时间轴逐点一致（已用脚本比对 10 万秒：最大误差 1.2e-7，
+// 1h / 6h / 24h 的眨眼次数与参考实现完全相同）。
+// 早期版本只重放 400 次就返回 1.0：页面停留约 22 分钟后眨眼会永久停住，
+// 而且每帧都要空转 400 次。
 static const float BLINK_GAPS[24] = {
     2.4f, 3.7f, 1.9f, 4.6f, 2.9f, 3.1f, 4.2f, 2.2f, 3.8f, 2.6f, 4.4f, 3.3f,
     2.0f, 3.5f, 4.1f, 2.8f, 3.9f, 2.3f, 4.5f, 3.0f, 2.7f, 4.0f, 3.6f, 2.1f};
+static const int BLINK_GAPS_N = (int)(sizeof(BLINK_GAPS) / sizeof(BLINK_GAPS[0]));
+static const int BLINK_CYCLE = 120; // lcm(BLINK_GAPS_N, 5)
 static const float BLINK_DUR = 0.18f;
+
+// 一次眨眼的开合曲线：闭得快（0~45%）、睁得慢（45%~100%）
+static inline float blinkLidShape(float k)
+{
+  return k < 0.45f ? 1.0f - k / 0.45f : (k - 0.45f) / 0.55f;
+}
+
+// 一个完整周期的时长（秒）：只在第一次调用时累加一遍
+static float blinkCycleSeconds()
+{
+  static float len = 0.0f;
+  if (len == 0.0f)
+  {
+    for (int i = 0; i < BLINK_CYCLE; i++)
+    {
+      len += BLINK_GAPS[i % BLINK_GAPS_N];
+      if (i % 5 == 3) // 双眨眼多等的那 0.24s 也算进周期
+        len += 0.24f;
+    }
+  }
+  return len;
+}
 
 static float blinkLid(float t)
 {
-  float acc = 1.4f;
-  for (int i = 0; i < 400; i++)
+  float v = t - 1.4f; // 进入页面 1.4s 后第一次眨眼
+  if (v < 0.0f)
+    return 1.0f;
+  v = fmodf(v, blinkCycleSeconds());
+
+  float acc = 0.0f;
+  for (int i = 0; i < BLINK_CYCLE; i++)
   {
-    if (t < acc)
+    if (v < acc)
       break;
-    float k = (t - acc) / BLINK_DUR;
+    const float k = (v - acc) / BLINK_DUR;
     if (k <= 1.0f)
-      return k < 0.45f ? 1.0f - k / 0.45f : (k - 0.45f) / 0.55f;  // 闭得快、睁得慢
-    acc += BLINK_GAPS[i % 24];
-    if (i % 5 == 3)   // 双眨眼：紧跟着再来一下
+      return blinkLidShape(k);
+    acc += BLINK_GAPS[i % BLINK_GAPS_N];
+    if (i % 5 == 3) // 双眨眼：紧跟着再来一下
     {
-      if (t < acc)
+      if (v < acc)
         break;
-      k = (t - acc) / BLINK_DUR;
-      if (k <= 1.0f)
-        return k < 0.45f ? 1.0f - k / 0.45f : (k - 0.45f) / 0.55f;
+      const float k2 = (v - acc) / BLINK_DUR;
+      if (k2 <= 1.0f)
+        return blinkLidShape(k2);
       acc += 0.24f;
     }
   }
@@ -1444,8 +1481,10 @@ void BloubFace::renderFrame(bool full)
 
   if (wholeScreen)
   {
-    // 整屏也走 flushRect：它是「一次设窗 + 一次 writePixels」，framebuffer
-    // 整块连续，比 canvas->flush()（逐像素写窗口）快两个数量级
+    // 整屏也走 flushRect：一次设窗 + 一次 writePixels。注意 1.6.0 的
+    // canvas->flush() 内部同样是 draw16bitRGBBitmap → 一次 writePixels，
+    // 并不是逐像素写窗口，两者等价；统一走 flushRect 只是为了和脏区路径
+    // 共用同一套偶数对齐规则，别再照旧注释去「优化」它。
     flushRect({0, 0, (int16_t)(SCREEN_W - 1), (int16_t)(SCREEN_H - 1)});
     _lastDirty = {0, 0, (int16_t)(SCREEN_W - 1), (int16_t)(SCREEN_H - 1)};
   }

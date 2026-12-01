@@ -30,11 +30,12 @@ static const int16_t HINT_Y = 396;
 // 图标圆心就是屏幕圆心（233,233）—— 页面上没有「图标下面的三行字」，
 // 它终于能落在真正的正中：墨迹 153~313，上方空 66 到电量框，下方 43 到提示。
 // 三个图标的 scale 按「墨迹高度一致」配，不是按比例统一放大：
-//   音符 22 → 墨迹 66×88，Bloub 40 → 白团直径 80，齿轮 42 → 外径 84。
+//   音符 28 → 墨迹 84×112，Bloub 52 → 白团直径 104，齿轮 55 → 外径 110。
+// 图标不再带圆底/描边，直接以墨迹落在纯黑页面上。
 static const int16_t BIG_TILE_Y = 233;
-static const int16_t BIG_TILE_R = 80;
-// 图标 sprite 的边长：圆底 r=80 外，再留 2px 给描边的抗锯齿外圈
-static const int16_t TILE_SPRITE_W = BIG_TILE_R * 2 + 4;
+// 图标 sprite 的边长：装得下最大墨迹（112 高 / 110 宽），四周留 4px 余量。
+// 整块仍是黑底，贴上去不用抠图。
+static const int16_t TILE_SPRITE_W = 120;
 static const int16_t APP_HINT_Y = 356;
 
 // 两侧文字：沿圆边排成一圈字，字底落在同一条圆弧上，每个字按切线方向旋转 ——
@@ -47,9 +48,13 @@ static const float DESC_SCALE = 1.00f;   // 30px 原尺寸
 static const float ARC_GAP_DEG = 6.0f;   // 相邻两字之间留的圆心角（字距就是它）
 static const float ARC_SWEEP_DEG = 30.0f; // 翻页时文字从本侧下方转进来要走的角
 
-// 分页：滑动时长 + 底部圆点
-// 190ms 是「一帧 40ms 也至少能画 4 帧」的下限，再短就只剩两三帧，看着像闪一下。
-static const uint32_t HOME_SLIDE_MS = 190;
+// 分页：翻页按帧步进（不按挂钟时间）+ 底部圆点。
+// 一帧 = 绘制 + 等 TE + 推屏 ≈ 35~45ms，5 帧合计约 190ms。
+// 位置表是 easeOutQuad(k)（k = i/5）的 5 等分采样：起步快、收尾慢，但每帧都有可见位移。
+// 以前按时间取 k，实际序列是 0 → 50% → 79% → 94% → 99% → 100%，
+// 起步第一跳就是半屏，最后两帧合起来只走 3px 却各推了一次整屏。
+static const float ANIM_POS[] = {0.36f, 0.64f, 0.84f, 0.96f, 1.0f};
+static const int16_t ANIM_STEPS = (int16_t)(sizeof(ANIM_POS) / sizeof(ANIM_POS[0]));
 static const int16_t DOT_Y = 438;
 static const int16_t DOT_GAP = 22;
 
@@ -72,7 +77,6 @@ static const int16_t INFO_VALUE_DY = 20;
 // ---------------- 配色（和媒体页同一套）----------------
 static const uint16_t COL_BG = UI_RGB565(0, 0, 0);
 static const uint16_t COL_RING = UI_RGB565(38, 46, 60);
-static const uint16_t COL_TILE = UI_RGB565(16, 22, 32);
 static const uint16_t COL_ACCENT = UI_RGB565(0, 214, 255);
 static const uint16_t COL_TEXT = UI_RGB565(232, 238, 248);
 static const uint16_t COL_DIM = UI_RGB565(176, 188, 208);
@@ -104,8 +108,7 @@ static const int16_t BATT_BOX_H = BATT_BOX_Y1 - BATT_BOX_Y0 + 1;
 
 // ---------------- 主页上的功能图标 ----------------
 // 加功能：apps.h 加枚举值 → 下面的 APPS[] 加一行 → main.cpp 加分支。
-// 每页只显示一个，scale 按「墨迹高度 88 左右」配（原来是配直径 116 的底块，
-// 13/23/26 那组数放到 r=80 的底块里显小）。
+// 每页只显示一个，scale 按「墨迹高度 110 左右」配（纯黑底上没有圆底兜着，再大就显空）。
 enum TileIcon : uint8_t
 {
   ICON_NOTE,
@@ -124,9 +127,9 @@ struct HomeTile
 
 static const HomeTile APPS[] =
 {
-  {APP_MEDIA, "媒体", "播放控制", ICON_NOTE, 22},
-  {APP_BLOUB, "Bloub", "眨眼小墨点", ICON_BLOB, 40},
-  {APP_SETTINGS, "设置", "屏幕亮度", ICON_GEAR, 42},
+  {APP_MEDIA, "媒体", "播放控制", ICON_NOTE, 28},
+  {APP_BLOUB, "Bloub", "眨眼小墨点", ICON_BLOB, 52},
+  {APP_SETTINGS, "设置", "屏幕亮度", ICON_GEAR, 55},
 };
 
 static const int16_t APP_COUNT = (int16_t)(sizeof(APPS) / sizeof(APPS[0]));
@@ -147,11 +150,11 @@ static void drawTileIcon(const CjkSurface &s, const HomeTile &tile, int16_t cx, 
     const int16_t eyeDX = (int16_t)(r * 0.267f + 0.5f);    // 中心距的一半
     const int16_t eyeDY = -(r / 15);                       // 略微偏上，像在看你
     for (int16_t sx = -1; sx <= 1; sx += 2)
-      ui::fillCapsuleAA(s, cx + sx * eyeDX, cy + eyeDY, eyeStem, eyeR, COL_TILE);
+      ui::fillCapsuleAA(s, cx + sx * eyeDX, cy + eyeDY, eyeStem, eyeR, COL_BG);
     break;
   }
   case ICON_GEAR:
-    // 齿轮按「齿顶半径」给尺寸：r=44 时外径 88，和 Bloub 白团（80）看着一般大
+    // 齿轮按「齿顶半径」给尺寸：r=55 时外径 110，和 Bloub 白团（104）看着一般大
     ui::drawGearIcon(s, cx, cy, (float)tile.iconScale, COL_ACCENT);
     break;
   case ICON_NOTE:
@@ -202,8 +205,8 @@ void HomeFace::begin(Arduino_GFX *panel, Arduino_Canvas *canvas, Battery *bat)
     Serial.println("[UI] home 电池暂存分配失败，电量指示退化为整屏重绘");
 
   // 功能图标各预渲染成 sprite（PSRAM）：翻页时图标每帧都换位置，
-  // 实时画一个 r=80 的抗锯齿圆 = 26 万次平方距离判定 + ~2 万次 sqrtf + 逐点混合，
-  // 两页一起要 ~8ms/帧；预渲染后每帧只剩 164 行 memcpy（<1ms）。
+  // 实时画一个直径 110 的抗锯齿图形每帧要跑十几万次覆盖率混合，
+  // 两页一起 ~8ms/帧；预渲染后每帧只剩 120 行 memcpy（<1ms）。
   // 首次进入页面的那一帧也受益，因为 begin() 就把三块都画好了。
   if (!_tiles && _surf.fb)
   {
@@ -229,11 +232,9 @@ void HomeFace::renderTileSprite(int16_t appIndex)
   const int16_t side = TILE_SPRITE_W;
   const int16_t c = side / 2;
   uint16_t *buf = _tiles + (size_t)appIndex * side * side;
-  memset(buf, 0, (size_t)side * side * 2); // 圆外是页面底色（黑），整块贴上去不用抠圆
+  memset(buf, 0, (size_t)side * side * 2); // 空白处就是页面底色（黑），整块贴上去不用抠图
 
   CjkSurface s{buf, side, side, nullptr};
-  ui::fillCircleAA(s, c, c, BIG_TILE_R, COL_TILE);
-  ui::strokeCircleAA(s, c, c, BIG_TILE_R, 1.0f, COL_RING);
   drawTileIcon(s, APPS[appIndex], c, c);
 }
 
@@ -350,7 +351,7 @@ static void drawArcText(const CjkSurface &s, const CjkFont &font, const char *ut
 
 // 沿圆边转进来的文字一边转、一边从黑里亮起来。
 // 旧页的文字是直接丢掉的（两页会撞在同一个圆环上），如果新页的字一上来就是全亮，
-// 那一帧看着像「文字跳到了下面」。190ms 只有 4~5 帧，从接近全黑起步才盖得住这个硬切。
+// 那一帧看着像「文字跳到了下面」。翻页只有 5 帧，从接近全黑起步才盖得住这个硬切。
 static uint16_t sweepColor(uint16_t base, float sweepDeg)
 {
   if (sweepDeg == 0.0f)
@@ -422,9 +423,11 @@ void HomeFace::drawInfoPage(int16_t dy, float sweepDeg, bool labels)
     drawArcText(_surf, FONT_TITLE, "HOME", 0.0f, DESC_SCALE, -sweepDeg,
                 sweepColor(COL_DIM, sweepDeg));
 
-    // 默认页要告诉人「功能在两边」：不写这句，第一次上电的人只会盯着数据看
-    if (dy == 0)
-      drawCenteredAt(_surf, FONT_BODY, HINT_Y, COL_DIMMER, "滑动切换", 0);
+    // 默认页要告诉人「功能在两边」：不写这句，第一次上电的人只会盯着数据看。
+    // 提示固定在原位、和页名一起淡入 —— 原来只在 dy==0 那一帧画，
+    // 翻页的 5 帧里它会整个消失，落定才「弹」回来
+    drawCenteredAt(_surf, FONT_BODY, HINT_Y, sweepColor(COL_DIMMER, sweepDeg), "滑动切换",
+                   0);
   }
 }
 
@@ -446,15 +449,13 @@ void HomeFace::drawAppPage(int16_t appIndex, int16_t dy, float sweepDeg, bool la
                  TILE_SPRITE_W, TILE_SPRITE_W, CX - TILE_SPRITE_W / 2, cy - TILE_SPRITE_W / 2);
     else
     {
-      ui::fillCircleAA(_surf, CX, cy, BIG_TILE_R, COL_TILE);
-      ui::strokeCircleAA(_surf, CX, cy, BIG_TILE_R, 1.0f, COL_RING);
       drawTileIcon(_surf, tile, CX, cy);
     }
   }
 
-  // 文字不跟图标上下走：它沿圆边从下方转进来（sweepDeg 从 -80 收到 0）。
+  // 文字不跟图标上下走：它沿圆边从下方转进来（sweepDeg 从 -ARC_SWEEP_DEG 收到 0）。
   // 只有「停下来的那页」和「滑进来的那页」画文字 —— 两页的文字会撞在同一个圆环上，
-  // 旧页滑走时把文字直接丢掉，反正它 190ms 就没了
+  // 旧页滑走时把文字直接丢掉，反正它 5 帧就没了
   if (labels)
   {
     // 一边沿圆边转、一边从黑里亮起来（见 sweepColor）
@@ -465,8 +466,9 @@ void HomeFace::drawAppPage(int16_t appIndex, int16_t dy, float sweepDeg, bool la
     drawArcText(_surf, FONT_TITLE, tile.name, 180.0f, TITLE_SCALE, sweepDeg, nameCol);
     drawArcText(_surf, FONT_TITLE, tile.desc, 0.0f, DESC_SCALE, -sweepDeg, descCol);
 
-    if (dy == 0)
-      drawCenteredAt(_surf, FONT_BODY, APP_HINT_Y, COL_DIMMER, "轻触进入", 0);
+    // 同主页：提示固定在原位、随 sweep 淡入，翻页过程中不再消失
+    drawCenteredAt(_surf, FONT_BODY, APP_HINT_Y, sweepColor(COL_DIMMER, sweepDeg), "轻触进入",
+                   0);
   }
 }
 
@@ -611,7 +613,7 @@ void HomeFace::render()
   else
     _canvasGfx->fillScreen(COL_BG);
 
-  // 条件用 _animating 而不是 _off：动画第一帧 _off 还是 0（k≈0），
+  // 条件用 _animating 而不是 _off：swipe() 刚置好状态时 _off 还是 0，
   // 只看 _off 会走单页分支，目标页就不画了，圆点却已经跳过去了
   if (_animating || _off != 0)
   {
@@ -673,14 +675,15 @@ void HomeFace::swipe(int8_t dir)
   // dir=+1（下一功能）：旧页往上走、新页从下面进来；反过来从上面进来
   _toDy0 = (dir > 0) ? SCREEN_H : (int16_t)(-SCREEN_H);
   _off = 0;
-  _animT0 = millis();
+  _animStep = 0;
+  _animT0 = millis(); // 只用于统计总时长，不参与动画推进
   _animating = true;
   _profDrawUs = 0;
   _profFlushUs = 0;
   _profFrames = 0;
 
-  // 立刻出第一帧：不能等下一次 loop，否则手指松开后屏幕上会有一段静止
-  render();
+  // 这里不再立刻 render：屏幕上本来就是静止的旧页，画一帧位移 0 的画面
+  // 等于多推一整屏（~40ms）。本轮 loop 紧接着的 tick() 会直接画出第一步 36%
   Serial.printf("[UI] home 切页 %d -> %d\n", _animFrom, _animTo);
 }
 
@@ -691,13 +694,14 @@ void HomeFace::tick()
 
   if (_animating)
   {
-    const uint32_t el = millis() - _animT0;
-    if (el >= HOME_SLIDE_MS)
+    // 收尾：最后一步已经把目标页画成「位移 0」，这里不再整屏重绘一次。
+    // 以前结束分支无条件 render()，那一帧和上一帧视觉上一模一样，白推 40ms
+    if (_animStep >= ANIM_STEPS)
     {
 #if HOME_PROFILE
       if (_profFrames)
         Serial.printf("[UI] home 翻页 %u 帧 / %lums，绘制均值 %.1fms，推屏均值 %.1fms\n",
-                      _profFrames, (unsigned long)el,
+                      _profFrames, (unsigned long)(millis() - _animT0),
                       _profDrawUs / 1000.0f / _profFrames,
                       _profFlushUs / 1000.0f / _profFrames);
 #endif
@@ -707,20 +711,17 @@ void HomeFace::tick()
       _animating = false;
       _page = _animTo;
       _off = 0;
-      render();
       return;
     }
 
-    // easeOutCubic：起步快、收尾慢。线性平移看着像「整块匀速挪过去」，
-    // 不像「甩一下停住」；4~5 帧的预算也只够骗过眼睛
-    float k = (float)el / (float)HOME_SLIDE_MS;
-    const float inv = 1.0f - k;
-    k = 1.0f - inv * inv * inv;
-
+    // 每帧推进一步：位移只由帧号决定，不受这一帧画了多久影响。
+    // 关键帧表本身就是 easeOutQuad 的 5 等分采样，第一帧 36%、最后一帧 100%，
+    // 每帧都有可见位移，尾段不会空转
     // 位移方向只认手势（_animDir）：循环翻页时 _animTo 可能比 _animFrom 小，
     // 用它俩的大小关系判方向会在「最后一页 → 第一页」这一步把动画倒着放
     const int16_t total = (int16_t)((_animDir > 0) ? -SCREEN_H : SCREEN_H);
-    _off = (int16_t)((float)total * k);
+    _off = (int16_t)((float)total * ANIM_POS[_animStep]);
+    _animStep++;
     render();
     return;
   }

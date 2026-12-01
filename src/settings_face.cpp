@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <Preferences.h>
+#include <esp_heap_caps.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -57,10 +58,12 @@ static const int16_t VALUE_X0 = 186, VALUE_Y0 = 122, VALUE_X1 = 281, VALUE_Y1 = 
 static const int16_t SUN_X0 = 194, SUN_Y0 = 162, SUN_X1 = 271, SUN_Y1 = 236;
 static const int16_t TRACK_X0 = 90, TRACK_Y0 = 252, TRACK_X1 = 381, TRACK_Y1 = 300;
 
-// 暂存缓冲取三块脏区的最大包围：宽看滑块（292），高看太阳（75）。
-// 三块尺寸不一样，推屏那边按行分带，不要求整块塞得下。
+// 暂存缓冲取三块脏区的最大包围：宽看滑块（292），高看太阳块。
+// 高度要按 flushBox 实际会推的块算：它会把下边界扩到奇数格（SUN_Y1 | 1），
+// 所以太阳块是 162~237 共 76 行。取 76（偶数）后整块一次推完，
+// 不必再拆成 74 + 2 —— 早期 STAGE_H 取 75 时就会多推一次 2 行的小窗口。
 static const int16_t STAGE_W = TRACK_X1 - TRACK_X0 + 1;
-static const int16_t STAGE_H = SUN_Y1 - SUN_Y0 + 1;
+static const int16_t STAGE_H = (int16_t)((SUN_Y1 | 1) - SUN_Y0 + 1);
 
 // ---------------- 配色（和主页 / 媒体页同一套）----------------
 static const uint16_t COL_BG = UI_RGB565(0, 0, 0);
@@ -110,8 +113,14 @@ void SettingsFace::begin(Arduino_CO5300 *lcd, Arduino_Canvas *canvas)
   _surf.h = SCREEN_H;
   _surf.gfx = lcd;
 
+  // 暂存只在拖动时用到，占 44KB：优先放 PSRAM，别长期占内部 RAM（BLE 起来后很紧）
   if (!_stage)
-    _stage = (uint16_t *)malloc((size_t)STAGE_W * STAGE_H * 2);
+  {
+    const size_t bytes = (size_t)STAGE_W * STAGE_H * 2;
+    _stage = (uint16_t *)heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
+    if (!_stage)
+      _stage = (uint16_t *)malloc(bytes); // PSRAM 不可用时退回内部 RAM
+  }
   if (!_stage)
     Serial.println("[UI] settings 暂存分配失败，拖动时退回整屏重绘");
 
@@ -249,8 +258,9 @@ void SettingsFace::flushBox(int16_t x0, int16_t y0, int16_t x1, int16_t y1)
     return;
   }
 
-  // 高度可能超过暂存（太阳那块 76 行 > 滑块那块 50 行），按偶数高度分带推：
-  // 带高取奇数的话，每条带的窗口又会踩上面那条偶数边界的坑
+  // 高度可能超过暂存（太阳块 76 行 > 滑块块 50 行），按偶数高度分带推：
+  // 带高取奇数的话，每条带的窗口又会踩上面那条偶数边界的坑。
+  // STAGE_H 本身已是偶数（76），太阳块正好一次推完，分带只是兜底。
   const int16_t band = (int16_t)(STAGE_H & ~1);
   for (int16_t y = y0; y <= y1; y += band)
   {

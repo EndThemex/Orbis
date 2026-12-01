@@ -33,7 +33,7 @@ class Battery;
 //
 // 为什么不做逐帧跟手：整屏 push 是 434KB ≈ 40ms，一帧一推只有 25fps，
 // 跟手会明显拖在手指后面。这里改成「竖向滑够 30px 就整段翻过去」，
-// 190ms 走完，干脆且不会停在半帧上。
+// 5 帧（约 190ms）走完，干脆且不会停在半帧上。
 //
 // 主页不碰蓝牙：BLE 只在进媒体页时才 begin()，回主页时 suspend() 停广播 + 断开，
 // 所以这里既不持有 AmsClient，也不显示连接状态。
@@ -44,7 +44,7 @@ class Battery;
 //   y≈100      品牌字「Orbis」
 //   主页        4 个读数排成 2×2 网格（标签在上、数值在下），列心 157 / 309、
 //              行锚点 208 / 320
-//   功能页      大图标圆心 (233,233)、r=80
+//   功能页      大图标居中 (233,233)，墨迹约 110px，不带圆底
 //   两侧        页名沿圆边竖排：左列中心 180°、右列中心 0°
 //   y≈356/396  底部提示（功能页「轻触进入」/ 主页「滑动切换」）
 //   y≈438      分页圆点
@@ -69,11 +69,15 @@ public:
   {
     _page = HOME_PAGE_INFO;
     _off = 0;
+    _animStep = 0;
     _animating = false;
   }
 
   // dir = +1 下一页（手指向上推）/ -1 上一页（手指向下推）；首尾循环
   void swipe(int8_t dir);
+
+  // 是否正在翻页：main.cpp 的 loop 节拍据此把睡眠压到 1ms
+  bool animating() const { return _animating; }
 
   // 只有功能页（且点在内容区）才返回 AppId
   AppId onTouch(int16_t x, int16_t y);
@@ -97,7 +101,7 @@ private:
   // 分页圆点：固定不动，不属于任何一页
   void drawDots(int16_t active);
 
-  // 把一个功能图标（圆底 + 描边 + 墨水图形）预渲染进 sprite。
+  // 把一个功能图标（纯墨水图形，无圆底/描边）预渲染进 sprite。
   // 翻页时图标每帧都换位置，实时算一遍抗锯齿圆太贵（见 drawAppPage 的注释）
   void renderTileSprite(int16_t appIndex);
 
@@ -108,7 +112,7 @@ private:
 
   Battery *_bat = nullptr;
   uint16_t *_stage = nullptr;   // 局部推屏的暂存：按行拷成连续位图再推
-  uint16_t *_tiles = nullptr;   // 功能图标 sprite：APP_COUNT 块 164×164，PSRAM
+  uint16_t *_tiles = nullptr;   // 功能图标 sprite：APP_COUNT 块 120×120，PSRAM
   uint32_t _batRev = 0;         // 已经画出来的电池状态版本
   uint32_t _pulseStep = 0xFFFFFFFFu; // 充电呼吸动画当前走到了第几步
   uint32_t _lastSec = 0;        // 信息页上次刷新的秒（运行时长每秒都在变）
@@ -128,7 +132,8 @@ private:
   int16_t _animTo = HOME_PAGE_INFO;
   int16_t _toDy0 = 0;
   int8_t _animDir = 1;
-  uint32_t _animT0 = 0;
+  int16_t _animStep = 0;   // 翻页已推进的帧数（0..ANIM_STEPS），位移由它查关键帧表
+  uint32_t _animT0 = 0;    // 翻页起点时刻，只用于统计总时长
   bool _animating = false;
 
   bool _forceDraw = true;

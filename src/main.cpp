@@ -5,6 +5,7 @@
 
 #include "driver/gpio.h"
 #include "esp_sleep.h"
+#include "soc/soc_memory_types.h" // esp_ptr_external_ram()
 
 #include "ams_client.h"
 #include "apps.h"
@@ -78,8 +79,10 @@ static uint32_t lastBootClickMs = 0;
 // 既能让手快的双击分成两拍读到，亮屏延迟也压在 100ms 以内。
 #define SLEEP_TICK_US 100000
 
-// 实测发现 light sleep 唤醒后屏是花的 / 崩在 PSRAM 上，就把它改成 0：
-// 退回「只睡屏、CPU 降频」，功能不受影响，只是省得少一点。
+// 息屏后是否让 CPU 一起睡。早期实测唤醒后屏幕是花的 / 崩在 PSRAM 上，
+// 一度把它关成 0 —— 根因是 light sleep 默认会断 VDD_SDIO，PSRAM 既没电也不刷新。
+// 现在 lightSleepTick() 里用 esp_sleep_pd_config(VDDSDIO, ON) 保持供电
+// （代价约 0.5~1mA，见那里的注释），所以这里保持 1。真要回退时改 0 即可。
 #define LIGHT_SLEEP_ENABLE 1
 
 static void initDisplay()
@@ -99,8 +102,9 @@ static void initDisplay()
   teSyncEnableOutput(bus);
   teSyncInit(); // GPIO 中断 + 自检，线没接就自动禁用，不会白等
 
+  // 先黑屏；亮度不在这里设 —— settings.begin() 会按 NVS 里存过的值恢复，
+  // 只设一次，省掉一次面板写。
   gfx->fillScreen(0);
-  gfx->setBrightness(CLOCK_BRIGHTNESS);
 }
 
 static Arduino_Canvas *createCanvas()
@@ -113,7 +117,10 @@ static Arduino_Canvas *createCanvas()
     delete canvas;
     return nullptr;
   }
-  Serial.println("[LCD] canvas ready (PSRAM framebuffer)");
+  // 434KB 靠大块 malloc 自动落 PSRAM；这里实探一次，换 core / 换配置后
+  // 如果它掉进内部 RAM，串口能第一时间看到
+  Serial.printf("[LCD] canvas ready, framebuffer in %s\n",
+                esp_ptr_external_ram(canvas->getFramebuffer()) ? "PSRAM" : "internal RAM");
   return canvas;
 }
 
@@ -598,6 +605,10 @@ void loop()
   pollTouch();
   if (screenOn)
     tickActive();
-  // 亮屏 5ms 让 UI 的 30fps 节拍更准；黑屏（媒体页/插着 USB 那两种）没必要那么勤
-  delay(screenOn ? 5 : 20);
+  // 亮屏 5ms 让 UI 的 30fps 节拍更准；黑屏（媒体页/插着 USB 那两种）没必要那么勤。
+  // 主页翻页时一帧本来就被绘制 + 推屏占满，5ms 的睡眠只是白等，压到 1ms
+  if (currentApp == APP_HOME && home.animating())
+    delay(1);
+  else
+    delay(screenOn ? 5 : 20);
 }

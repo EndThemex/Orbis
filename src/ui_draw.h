@@ -40,7 +40,7 @@ inline uint8_t coverage(float d)
 inline void fillRect(const CjkSurface &s, int16_t x, int16_t y, int16_t w, int16_t h,
                      uint16_t color)
 {
-  if (!s.fb || w <= 0 || h <= 0)
+  if (w <= 0 || h <= 0)
     return;
   if (x < 0)
   {
@@ -58,6 +58,14 @@ inline void fillRect(const CjkSurface &s, int16_t x, int16_t y, int16_t w, int16
     h = s.h - y;
   if (w <= 0 || h <= 0)
     return;
+  // 没有 canvas（分配失败）时退化为面板填充，和 cjkBlendPixel 的退化路径保持一致；
+  // 否则这里静默不画，整屏清底会失效、旧画面叠上去
+  if (!s.fb)
+  {
+    if (s.gfx)
+      s.gfx->fillRect(x, y, w, h, color);
+    return;
+  }
   // 铺底色基本都是纯黑，交给 memset 走 32bit 存储；逐像素 16bit 赋值慢一倍多，
   // 而 bloub 每帧都要擦掉上一帧的整块脏区，这点差距会直接吃掉几毫秒
   if (color == 0x0000u)

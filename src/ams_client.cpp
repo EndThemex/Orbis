@@ -49,8 +49,11 @@ static uint8_t s_peerBda[6] = {0};            // 当前物理链路对端地址�
 
 static void setStatus(const char *text)
 {
+  // snprintf 要跑格式化，别关着中断做；临界区里只留一次定长拷贝
+  char buf[sizeof(s_status)];
+  snprintf(buf, sizeof(buf), "%s", text);
   portENTER_CRITICAL(&s_mux);
-  snprintf(s_status, sizeof(s_status), "%s", text);
+  memcpy(s_status, buf, sizeof(s_status));
   portEXIT_CRITICAL(&s_mux);
 }
 
@@ -151,6 +154,19 @@ static void onEntityUpdate(BLERemoteCharacteristic *, uint8_t *data, size_t len,
                                 ? parsePlayback(payload, plen, pb)
                                 : false;
 
+  // 数值解析放在临界区外：strtof 不便宜，没必要关中断做
+  int8_t volumePct = 0;
+  const bool haveVolume = (entity == AMS_ENTITY_PLAYER && attr == AMS_PLAYER_VOLUME);
+  if (haveVolume)
+  {
+    const float v = strtof(text, nullptr);
+    volumePct = (int8_t)(v <= 0 ? 0 : (v >= 1 ? 100 : v * 100.0f + 0.5f));
+  }
+  float durationVal = 0.0f;
+  const bool haveDuration = (entity == AMS_ENTITY_TRACK && attr == AMS_TRACK_DURATION);
+  if (haveDuration)
+    durationVal = strtof(text, nullptr);
+
   bool changed = false;
   portENTER_CRITICAL(&s_mux);
   if (entity == AMS_ENTITY_PLAYER)
@@ -159,13 +175,11 @@ static void onEntityUpdate(BLERemoteCharacteristic *, uint8_t *data, size_t len,
     {
       changed = setText(s_info.app, sizeof(s_info.app), text);
     }
-    else if (attr == AMS_PLAYER_VOLUME)
+    else if (attr == AMS_PLAYER_VOLUME && haveVolume)
     {
-      const float v = strtof(text, nullptr);
-      const int8_t pct = (int8_t)(v <= 0 ? 0 : (v >= 1 ? 100 : v * 100.0f + 0.5f));
-      if (pct != s_info.volume)
+      if (volumePct != s_info.volume)
       {
-        s_info.volume = pct;
+        s_info.volume = volumePct;
         changed = true;
       }
     }
@@ -193,12 +207,11 @@ static void onEntityUpdate(BLERemoteCharacteristic *, uint8_t *data, size_t len,
     {
       changed |= setText(s_info.album, sizeof(s_info.album), text);
     }
-    else if (attr == AMS_TRACK_DURATION)
+    else if (attr == AMS_TRACK_DURATION && haveDuration)
     {
-      const float d = strtof(text, nullptr);
-      if (d != s_info.duration)
+      if (durationVal != s_info.duration)
       {
-        s_info.duration = d;
+        s_info.duration = durationVal;
         changed = true;
       }
     }
@@ -535,9 +548,12 @@ uint32_t AmsClient::passkey() const { return s_passkey; }
 
 void AmsClient::statusText(char *out, size_t cap) const
 {
+  // 临界区里只拷贝，格式化放到外面
+  char buf[sizeof(s_status)];
   portENTER_CRITICAL(&s_mux);
-  snprintf(out, cap, "%s", s_status);
+  memcpy(buf, s_status, sizeof(s_status));
   portEXIT_CRITICAL(&s_mux);
+  snprintf(out, cap, "%s", buf);
 }
 
 void AmsClient::snapshot(MediaInfo &out) const

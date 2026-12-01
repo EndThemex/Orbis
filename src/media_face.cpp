@@ -1,6 +1,7 @@
 #include "media_face.h"
 
 #include <Arduino.h>
+#include <esp_heap_caps.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -243,13 +244,18 @@ void MediaFace::begin(Arduino_GFX *panel, Arduino_Canvas *canvas, AmsClient *ams
 
   _forceDraw = true;
 
-  // 滚动文字的带区缓冲（336x40x2 ≈ 26KB）
+  // 滚动文字的带区缓冲（338x40x2 ≈ 27KB）。这块留在内部 RAM：paintMarquee()
+  // 每帧都要 memset + 逐像素读写混合 + memcpy，PSRAM 的读改写延迟会直接进帧预算。
   _bandBuf = (uint16_t *)malloc((size_t)SCROLL_W * SCROLL_MAX_H * 2);
   if (!_bandBuf)
     Serial.println("[UI] marquee buffer alloc FAILED, 超长文字仍用省略号");
 
-  // 局部推屏暂存（176x48x2 ≈ 17KB）
-  _stageBuf = (uint16_t *)malloc((size_t)STAGE_W * STAGE_H * 2);
+  // 局部推屏暂存（176x48x2 ≈ 17KB）：只在推脏区和滚动带时才用，放 PSRAM，
+  // PSRAM 不可用时退回内部 RAM
+  const size_t stageBytes = (size_t)STAGE_W * STAGE_H * 2;
+  _stageBuf = (uint16_t *)heap_caps_malloc(stageBytes, MALLOC_CAP_SPIRAM);
+  if (!_stageBuf)
+    _stageBuf = (uint16_t *)malloc(stageBytes);
   if (!_stageBuf)
     Serial.println("[UI] partial flush buffer alloc FAILED, 退回整行推屏");
 }
