@@ -9,7 +9,7 @@ Waveshare **ESP32-S3-Touch-AMOLED-1.75**（466×466 CO5300 QSPI 圆屏）上的 
 | **主页** | 纵向多页：第 0 页「主页」（2×2 读数网格：电池电压 / 已运行 / 芯片温度 / 空闲内存）+ 每个功能一页，上下滑动循环切换、点图标进入 |
 | **媒体** | 走 Apple Media Service（AMS）遥控 iPhone：歌名 / 歌手 / 专辑 / 进度环，点屏幕控制上一首 / 播放暂停 / 下一首 |
 | **Bloub** | 纯黑底上的一双会眨的眼睛，16 张表情自动轮换，戳一下演一个动画 |
-| **设置** | 拖动滑块调屏幕亮度（实时生效、松手存 NVS，重启保持） |
+| **设置** | 拖动滑块调屏幕亮度（实时生效、松手存 NVS，重启保持）+ 主页晃动翻页的总开关 |
 
 设计上的几条原则：**蓝牙只在媒体页启动**（主页不广播、不连手机，省电省 RAM）；
 **单击 BOOT 退回主页**，**双击 PWR 亮灭屏**（单击不响应，长按仍由硬件关机）；
@@ -41,7 +41,7 @@ src/apps.h               # 功能（App）枚举表，加新功能从这里开�
 src/media_face.*         # 媒体页：连接状态、歌曲信息、进度环、按钮
 src/bloub_face.*         # Bloub 页：表情与动画的渲染
 src/bloub_data.h         # Bloub 数据（轮廓 / 轨道环 / 表情），预览脚本共用
-src/settings_face.*      # 设置页：亮度滑块
+src/settings_face.*      # 设置页：亮度滑块 + 晃动翻页开关
 src/battery.*            # 电池状态（AXP2101），2s 轮询
 src/axp2101.h            # AXP2101 最小 I2C 读写
 src/ams_client.*         # BLE + AMS 协议（配对、Remote Command、播放信息）
@@ -123,14 +123,22 @@ docs/                    # 预览图与资料
 
 ![设置页](docs/settings.png)
 
-主页第三个图标进来，目前只有一项：**屏幕亮度**。
+主页第三个图标进来，目前两项：**屏幕亮度**、**晃动翻页开关**。
 
 - 在滑块横带上按下即吸附，按住左右拖实时生效（只跟横坐标），**松手才写 NVS**（拖动时每秒
   几十次触点，一次一写会把 flash 写坏）。
 - 范围 **20~255**：AMOLED 写 0 是全黑，调到 0 之后连设置页自己都看不见，所以下限锁在 20；
   默认值取 `CLOCK_BRIGHTNESS`，只在 NVS 里还没存过时用。
 - 息屏唤醒恢复的也是这里的值，不是编译期常量（否则调暗后双击 PWR 会跳回 170）。
-- 拖动时只重画三块互不重叠的脏区（数字 / 太阳 / 滑块），整屏刷新会明显发涩。
+- 拖动时只重画互不重叠的几块脏区（数字 / 太阳 / 滑块 / 开关行），整屏刷新会明显发涩。
+
+**晃动翻页开关**：主页靠 QMI8658 的加速度判「朝上 / 朝下甩」来翻页，放在兜里或边走边看的时候
+容易被误触，所以在设置页给了一条总开关（默认开）。
+
+- 状态存 NVS（`orbis/shake`），重启保持；开 / 关两种状态的画法不同（实心强调色挖洞 vs 灰色描边），
+  不看文字也能分清。
+- 关掉后 `loop()` 连 `shake.poll()` 都不调 —— 传感器挂在 I2C 上，每 10ms 读一次是笔实打实的开销。
+- 开关是一次性动作，按下就落盘（不像滑块那样要等松手）。
 
 ## 媒体页
 
@@ -214,6 +222,7 @@ python tools/preview_home.py --page info             # 主页（默认页）
 python tools/preview_home.py --page 1                # 第 N 个功能页
 python tools/preview_home.py --batt 46:chg           # 顶部画成充电中 46%
 python tools/preview_settings.py --brightness 20     # 设置页（20 / 255 看两端）
+python tools/preview_settings.py --shake off         # 设置页（开关关掉的样子）
 python tools/preview_face.py --title 想你的夜 --progress 0.3   # 媒体页三个状态
 python tools/preview_bloub.py --board expr           # Bloub 动画总览 / 表情总览 / 单帧
 ```
@@ -238,7 +247,7 @@ python tools/gen_font.py
   翻页结束串口会打一行帧耗时（`HOME_PROFILE`，调完可关）。
 - **Flash 预算吃紧**：字体位图占 3.5MB / 6.4MB app 分区（固件约 4.9MB）。再堆内容前先考虑换单
   app 分区表或缩减字符集。
-- 设置只有亮度一项，对比度还没动（面板支持 `setContrast()`，需要时在 `initDisplay()` 加一行）。
+- 设置只有亮度 / 晃动开关两项，对比度还没动（面板支持 `setContrast()`，需要时在 `initDisplay()` 加一行）。
 - 还没做的省电：息屏时 deinit BLE 协议栈、触摸芯片进低功耗扫描（注意别用 SensorLib 的
   `touch.sleep()`，它会把 IRQ 改成 open-drain 导致再也唤不醒）；抬腕亮屏得先接 QMI8658。
 - 电量指示只在主页，媒体页 / Bloub 页没有——那两页各有自己的全屏绘制与局部刷新节奏，

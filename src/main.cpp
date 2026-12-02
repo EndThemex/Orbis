@@ -17,6 +17,7 @@
 #include "home_face.h"
 #include "media_face.h"
 #include "settings_face.h"
+#include "shake_detect.h"
 #include "te_sync.h"
 
 // 显示
@@ -64,6 +65,11 @@ static bool bootDown = false;
 static uint32_t bootDownMs = 0;
 static uint32_t lastBootPollMs = 0;
 static uint32_t lastBootClickMs = 0;
+
+// 晃动翻页（QMI8658 加速度高通差分，免调零，见 shake_detect.h）
+// 只在主页生效：其他页面有自己的交互语义，别让甩一下手误触。
+// 设置页有一条总开关（settings.shakeEnabled()），关掉后这里连传感器都不读。
+static ShakeDetect shake;
 
 // AXP2101 PWRKEY 中断（寄存器地址与读写封装在 axp2101.h，和 battery.cpp 共用）
 #define AXP_CLICK_EDGE_MASK 0x03   // 正 / 负边沿
@@ -581,6 +587,7 @@ void setup()
   initPmu();
   battery.begin();   // 跟在 initPmu 后面：同样走 Wire，且要在主页第一帧之前采样
   initBootButton();
+  shake.begin();     // 挂在触摸后面：Wire 已由 initTouch 拉起，探测失败也只是禁用晃动翻页
 
   // 不在这里 ams.begin()：BLE 由 enterApp(APP_MEDIA) 按需拉起
   // 开机先进主页：选功能，再点进对应页面；BOOT 键随时退回主页
@@ -603,6 +610,21 @@ void loop()
   pollPowerKey();
   pollBootButton();
   pollTouch();
+  // 晃动翻页：朝屏幕上方甩 = 触摸上滑（下一页），朝下甩相反。
+  // 息屏不响应晃动，两条路径都堵死了：
+  //   电池供电息屏 → canLightSleep() 进 light sleep，这里根本轮询不到；
+  //   插着 USB 息屏 → 虽然还醒着，但 screenOn 挡住了 poll()。
+  // 醒来后 shake.poll() 里 >1s 的轮询间隔会重置重力基准 + 400ms 收敛期，
+  // 所以唤醒瞬间手里的动作也不会被当成甩动。
+  // 动画期间不触发 —— swipe() 自己也挡了 _animating，这里只是省一次空调用。
+  // 开关关掉时连 poll() 都不调：QMI8658 在 I2C 上，每拍 10ms 一次读也是笔开销；
+  // 关掉后 >1s 的空档正好让下次打开时自动重置重力基准，不用额外处理。
+  if (screenOn && currentApp == APP_HOME && settings.shakeEnabled())
+  {
+    const int8_t dir = shake.poll();
+    if (dir != 0 && !home.animating())
+      home.swipe(dir);
+  }
   if (screenOn)
     tickActive();
   // 亮屏 5ms 让 UI 的 30fps 节拍更准；黑屏（媒体页/插着 USB 那两种）没必要那么勤。
