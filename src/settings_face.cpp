@@ -2,29 +2,36 @@
 
 #include <Arduino.h>
 #include <Preferences.h>
-#include <esp_heap_caps.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "board_pins.h"
 #include "config.h"
+#include "screen.h"
 #include "ui_draw.h"
 
 // ---------------- 几何（圆心 233,233）----------------
 static const int16_t CX = SCREEN_W / 2;
 
-// 多了一行开关，整列整体上移压紧：圆屏上下边缘是弧线，内容挤在中间才不贴边
-static const int16_t TITLE_Y = 44;   // 「设置」
-static const int16_t VALUE_Y = 86;   // 百分比
-static const int16_t SUN_CY = 152;   // 中间那颗随亮度变大的太阳
-static const int16_t TRACK_Y = 214;  // 滑块轨道
+// 纵向按「墨迹」排，不按行顶排 —— 圆屏上下都是弧线，只留行顶的整数好看，
+// 实际字心会偏，检查间距时永远对不上。
+//   标题 22px 墨迹 47~69 / 数值 30px 墨迹 87~109 / 太阳墨迹 119~177（半径 15~29）
+//   滑块旋钮 193~227（拖动放大到 17）/ 卡片 246~362 / 提示 22px 墨迹 380~402
+// 段间空隙 18 / 10 / 16 / 19 / 18，算得上均匀。
+static const int16_t TITLE_Y = 41;   // 「设置」行顶（22px：墨迹在行顶 +6~+28）
+static const int16_t VALUE_Y = 78;   // 百分比行顶（30px：数字墨迹在行顶 +9~+32）
+static const int16_t SUN_CY = 148;   // 中间那颗随亮度变大的太阳
+static const int16_t HINT_Y = 374;   // 「单击 BOOT 返回」
+
+// 标题降成 22px 小字以后，百分比才有资格当主视觉。以前两行都是 30px，
+// 只靠颜色区分，看着像「设置 67%」是一句话。
+
+static const int16_t TRACK_Y = 210;  // 滑块轨道
 static const int16_t TRACK_HW = 97;  // 轨道半宽 → x 136~330
 static const int16_t TRACK_HH = 5;
 static const int16_t KNOB_R = 15;
-static const int16_t TOG_Y = 288;    // 开关行中心
-static const int16_t HINT_Y = 344;
-static const int16_t BACK_Y = 386;
+static const int16_t KNOB_R_DRAG = 17; // 按住时旋钮放大：手指要有「抓住了」的回应
 
 // 轨道两端的小太阳：左边小且暗、右边大且亮，指一下「往右更亮」。
 // 往两端留 36px：旋钮走到头（x=330）时右边还剩 8px 缝，不会和小太阳粘在一起
@@ -36,28 +43,47 @@ static const float SUN_RR = 13.0f;
 // 拖动时一次按下的容错带：圆屏上拇指很难正好落在 10px 高的轨道里
 static const int16_t TRACK_HIT_V = 34;
 
-// ---------------- 晃动翻页开关 ----------------
-// 胶囊轨道 66x32，旋钮 r=12 在两端各留 3px 边（行程 ±18）。
-// 标签右对齐贴到轨道左边缘前 24px，字宽按字体实测算 —— 换文案不用改常量。
-static const int16_t TOG_CX = 289;
+// ---------------- 两行设置：一张卡片 ----------------
+// 以前是「标签 + 右侧胶囊」两条自由浮在黑色上的行，行距 52、视觉上谁也不属于谁；
+// 现在套一张 282x116 的圆角卡片，中间一道分割线，读起来就是一张设置列表。
+// 卡片还有个附带好处：整卡都是命中区，不用再猜「点到空白算不算」。
+static const int16_t CARD_CY = 304;   // 卡片中心
+static const int16_t CARD_HW = 141;   // → x 92~374
+static const int16_t CARD_HH = 58;    // → y 246~362
+static const int16_t CARD_R = 26;
+static const int16_t PAD_L = 114;     // 文字左沿（卡片内缩 22）
+static const int16_t PAD_R = 352;     // 控件右沿（卡片内缩 22）
+static const int16_t ROW1_CY = 275;   // 屏幕方向
+static const int16_t ROW2_CY = 333;   // 晃动翻页
+static const int16_t DIV_Y = 304;     // 分割线
+
+// 22px 中文的墨迹中心在行顶 +17 处（yoff 6~7、高 18~22），
+// 所以「让字心落在行心」要回退 17px。以前按 -11 摆，字整体低了 6px，
+// 和右侧胶囊对不齐 —— 单看不会觉得错，和大圆点并排就很明显。
+static const int16_t LABEL_DY = -17;
+
+// 右侧控件：胶囊按钮 / 开关，右沿都贴 PAD_R
+static const int16_t DIR_HW = 33;
+static const int16_t DIR_HH = 16;
+static const int16_t DIR_CX = PAD_R - DIR_HW;
+static const char *DIR_LABEL = "屏幕方向";
+
 static const int16_t TOG_HW = 33;
 static const int16_t TOG_HH = 16;
 static const int16_t TOG_KNOB_R = 12;
-static const int16_t TOG_TRAVEL = TOG_HW - TOG_KNOB_R - 3;
-static const int16_t TOG_LABEL_GAP = 24;
+static const int16_t TOG_TRAVEL = TOG_HW - TOG_KNOB_R - 3; // 旋钮行程 ±18
+static const int16_t TOG_CX = PAD_R - TOG_HW;
 static const char *TOG_LABEL = "晃动翻页";
-// 22px 字的行顶：让墨迹视觉中心落在 TOG_Y 上
-static const int16_t TOG_LABEL_Y = TOG_Y - 11;
 
-// 「点哪儿才算点到开关」——刻意和上面的脏区（TOG_X0..TOG_Y1，那是给推屏用的
-// 最小包围）分开：
-//   脏区贴着墨迹，离胶囊/文字只剩 8px 余量。拿它当命中带的话，上边到滑块之间
-//   留了 26px 纯死区，右边胶囊外侧也是空的 —— 刚进页面还没对准旋钮时点一下，
-//   手指落在死区里就是「点了没反应」，看着像坏了。
-//   所以命中带按「整行」来（和主页一页一个功能、整页都算命中是同一套思路）：
-//   y 从滑块容错带下沿 250 一直盖到提示文字上方 338，x 干脆不判 —— 这一行除了
-//   开关没有别的可点物，宁可放宽也不要让人怀疑开关坏了。
-static const int16_t TOG_HIT_Y0 = 250, TOG_HIT_Y1 = 338;
+// ---------------- 命中带 ----------------
+// 卡片一分为二，一人一半 —— 和画面上的分割线严格对齐。
+// 以前为了「别让手指觉得点了没反应」把开关行放宽到 62px，导致两行的分界
+// 和画面上的位置对不上（画在 248/300，判在 230/276），点分割线附近会串行。
+static const int16_t DIR_HIT_Y0 = 246, DIR_HIT_Y1 = 303;
+static const int16_t TOG_HIT_Y0 = 304, TOG_HIT_Y1 = 362;
+
+// 滑块容错带 176~244，和卡片上沿（246）只隔 2px：
+// 先把卡片判掉，剩下的才是滑块，两条带不会互相抢。
 
 // ---------------- 亮度范围 ----------------
 // 下限 20/255：AMOLED 写 0 就是全黑，调下去以后连设置页自己都看不见，没法再调回来
@@ -73,23 +99,31 @@ static const char *NVS_KEY_SHAKE = "shake";
 
 // ---------------- 脏区 ----------------
 // 拖动时只重画这几块，各自推一次：加起来 50KB 左右，50Hz 拖动也吃得下。
-// 四块互不重叠（VALUE 底边 118 / SUN 120~185 / TRACK 190~239 / TOGGLE 264~313），
-// 否则后画的那块会把前一块的边缘擦掉。
 //
-// **左边界必须是偶数、宽度也必须是偶数**：QSPI 是按 16bit 打包像素写的，
-// 奇起点 / 奇宽的窗口会整体差半个像素，而每行的起点都依赖上一行的结束位置，
-// 误差逐行累加 —— 推上去就是「斜向拉伸」。太阳块最早写成 x=195 / 宽 77，
-// 整颗太阳拖成一道斜条，就是踩了这个。（媒体页的 flushRect 同样做了偶数对齐。）
-static const int16_t VALUE_X0 = 186, VALUE_Y0 = 82, VALUE_X1 = 281, VALUE_Y1 = 118;
-static const int16_t SUN_X0 = 196, SUN_Y0 = 120, SUN_X1 = 270, SUN_Y1 = 184;
-static const int16_t TRACK_X0 = 90, TRACK_Y0 = 190, TRACK_X1 = 381, TRACK_Y1 = 238;
-static const int16_t TOG_X0 = 136, TOG_Y0 = 264, TOG_X1 = 330, TOG_Y1 = 312;
+// 四边都取偶数不是审美问题：CO5300 的 CASET / RASET 只按偶数像素格寻址，奇起点 /
+// 奇宽的窗口会让面板窗口和推过去的像素错开一格。太阳块最早写成 x=195 / 宽 77，
+// 整颗太阳拖成一道斜条，就是踩了这个。
+// 现在这一层的兜底在 screen::push() 里（而且是**在面板坐标里**对齐 —— 90°/270° 下
+// 逻辑 x 对应面板 y，偶奇关系是互换的），下面这些值本身也仍是偶数。
+//
+// **擦底色不能碰到邻居的墨迹** —— 这里以前就是这么坏的：百分比块从 y=70 铺底，
+// 把标题墨迹的最后 4 行（70~73）擦掉了；太阳块从 y=102 铺底，又把百分比墨迹的
+// 102~105 擦掉。两块各擦掉 4 行，屏幕上就是「设置」和「67%」底部缺一条。
+// 现在每块底色都从邻居墨迹外 2px 起步（69→84、109→116），并且按墨迹算、不按感觉算。
+static const int16_t VALUE_X0 = 180, VALUE_Y0 = 84, VALUE_X1 = 286, VALUE_Y1 = 112;
+static const int16_t SUN_X0 = 196, SUN_Y0 = 116, SUN_X1 = 270, SUN_Y1 = 180;
+static const int16_t TRACK_X0 = 86, TRACK_Y0 = 190, TRACK_X1 = 382, TRACK_Y1 = 230;
 
-// 暂存缓冲取四块脏区的最大包围：宽看滑块（292），高看太阳块。
-// 高度要按 flushBox 实际会推的块算：它会把下边界扩到奇数格（SUN_Y1 | 1），
-// 所以太阳块是 120~185 共 66 行。取 66（偶数）后整块一次推完。
-static const int16_t STAGE_W = TRACK_X1 - TRACK_X0 + 1;
-static const int16_t STAGE_H = (int16_t)((SUN_Y1 | 1) - SUN_Y0 + 1);
+// 两行各自的脏区：只覆盖行内内容，**不碰卡片圆角**。
+// 卡片是纯色填充，所以「拿卡片色擦一块矩形」和重画整张卡片等价，但便宜得多
+// （23000 像素 vs 35000）。矩形范围按卡片在这一高度上的实际边界留了 7px 余量：
+// y=252 处卡片实际只伸到 x 101~365（上圆角），所以两个脏区都用 x 108~358。
+static const int16_t ROW_X0 = 108, ROW_X1 = 358;
+static const int16_t DIRR_Y0 = 252, DIRR_Y1 = 298;
+static const int16_t TOGR_Y0 = 308, TOGR_Y1 = 356;
+
+// 开关滑动动画：旋钮在一端到另一端之间走 130ms
+static const uint32_t KNOB_ANIM_MS = 130;
 
 // ---------------- 配色（和主页 / 媒体页同一套）----------------
 static const uint16_t COL_BG = UI_RGB565(0, 0, 0);
@@ -97,7 +131,11 @@ static const uint16_t COL_TEXT = UI_RGB565(232, 238, 248);
 static const uint16_t COL_DIM = UI_RGB565(176, 188, 208);
 static const uint16_t COL_DIMMER = UI_RGB565(104, 116, 136);
 static const uint16_t COL_TRACK = UI_RGB565(34, 42, 56);
-static const uint16_t COL_LINE = UI_RGB565(58, 68, 88); // 开关「关」态的空心描边
+static const uint16_t COL_TILE = UI_RGB565(16, 22, 32); // 设置卡片（和主页图标底同色）
+static const uint16_t COL_LINE = UI_RGB565(58, 68, 88);   // 卡片分割线
+// 开关「关」态的描边：比分割线亮一档。卡片底色是 16,22,32 而不是纯黑，
+// 分割线那个暗度在卡片上几乎看不见，开关会变成「只剩一个小灰点」
+static const uint16_t COL_SWITCH = UI_RGB565(84, 96, 118);
 static const uint16_t COL_ACCENT = UI_RGB565(0, 214, 255);
 
 // 太阳：实心圆 + 8 根三角光线，r 是圆心到光线尖端。
@@ -140,16 +178,8 @@ void SettingsFace::begin(Arduino_CO5300 *lcd, Arduino_Canvas *canvas)
   _surf.h = SCREEN_H;
   _surf.gfx = lcd;
 
-  // 暂存只在拖动时用到，占 44KB：优先放 PSRAM，别长期占内部 RAM（BLE 起来后很紧）
-  if (!_stage)
-  {
-    const size_t bytes = (size_t)STAGE_W * STAGE_H * 2;
-    _stage = (uint16_t *)heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
-    if (!_stage)
-      _stage = (uint16_t *)malloc(bytes); // PSRAM 不可用时退回内部 RAM
-  }
-  if (!_stage)
-    Serial.println("[UI] settings 暂存分配失败，拖动时退回整屏重绘");
+  // 局部推屏不再自己准备暂存：screen::push() 统一按行拷 + 批量 writePixels
+  // （以前这里还占着 44KB 的 _stage，现在省掉了）
 
   // 上电时读回上次的亮度 / 开关：调过以后重启不该又跳回默认值
   Preferences prefs;
@@ -164,8 +194,15 @@ void SettingsFace::begin(Arduino_CO5300 *lcd, Arduino_Canvas *canvas)
   _brightness = (stored >= MIN_BRIGHT) ? stored : DEFAULT_BRIGHT;
   if (_lcd)
     _lcd->setBrightness(_brightness);
-  Serial.printf("[SET] brightness %u%s, shake %d\n", (unsigned)_brightness,
-                stored >= MIN_BRIGHT ? "" : " (default)", (int)_shakeEnabled);
+
+  // 旋钮直接摆在开关当前状态那一端，别从左边滑进来
+  _knobPos = _shakeEnabled ? 1.0f : 0.0f;
+  _knobFrom = _knobPos;
+  _knobX = knobX(_knobPos);
+
+  Serial.printf("[SET] brightness %u%s, shake %d, rot %u\n", (unsigned)_brightness,
+                stored >= MIN_BRIGHT ? "" : " (default)", (int)_shakeEnabled,
+                (unsigned)screen::rotation());
 
   _forceDraw = true;
 }
@@ -178,6 +215,12 @@ int SettingsFace::percent() const
 float SettingsFace::fraction() const
 {
   return (float)(_brightness - MIN_BRIGHT) / (float)(MAX_BRIGHT - MIN_BRIGHT);
+}
+
+int16_t SettingsFace::knobX(float pos) const
+{
+  const float x = (float)(TOG_CX - TOG_TRAVEL) + pos * (float)(2 * TOG_TRAVEL);
+  return (int16_t)lroundf(x);
 }
 
 void SettingsFace::setBrightness(uint8_t v)
@@ -218,6 +261,10 @@ void SettingsFace::setShakeEnabled(bool on)
   if (on == _shakeEnabled)
     return;
   _shakeEnabled = on;
+  // 从「当前画到的位置」起步：手指连点两下时动画会从中途折返，不会跳回去重来
+  _knobFrom = _knobPos;
+  _knobT0 = millis();
+  _knobAnim = true;
   _dirtyToggle = true;
   // 落盘让 tick() 在推完这一块之后再写：NVS 的 commit 是一次 flash 写（十几到几十
   // ms，赶上 GC 更久），夹在「按下」和「画面更新」中间的话，手指点下去到胶囊变色
@@ -257,7 +304,6 @@ void SettingsFace::drawSunBig()
   ui::fillRect(_surf, SUN_X0, SUN_Y0, SUN_X1 - SUN_X0 + 1, SUN_Y1 - SUN_Y0 + 1, COL_BG);
 
   // 半径 15→29、颜色从「深灰青」到满亮度强调色：一眼看出现在有多亮
-  // （比原来 17→34 小一圈：上面多挤了一行开关，太阳再大就顶到百分比了）
   const float t = fraction();
   const float r = 15.0f + 14.0f * t;
   const uint8_t tint = (uint8_t)(5.0f + 11.0f * t + 0.5f);
@@ -269,16 +315,17 @@ void SettingsFace::drawTrack()
   ui::fillRect(_surf, TRACK_X0, TRACK_Y0, TRACK_X1 - TRACK_X0 + 1, TRACK_Y1 - TRACK_Y0 + 1, COL_BG);
 
   const int16_t left = CX - TRACK_HW;
-  const int16_t knobX = (int16_t)lroundf((float)left + fraction() * (float)(2 * TRACK_HW));
+  // 变量名别叫 knobX：和成员函数 knobX(pos) 同名，虽然不冲突但太容易看错
+  const int16_t kx = (int16_t)lroundf((float)left + fraction() * (float)(2 * TRACK_HW));
 
   // 轨道底色：半高 5 的横向胶囊（圆角半径取满半高）
   ui::fillRoundRectAA(_surf, (float)CX, (float)TRACK_Y, (float)TRACK_HW, (float)TRACK_HH,
                       (float)TRACK_HH, COL_TRACK);
 
   // 已填充段：从左端画到旋钮；旋钮本身是不透明的，盖住接缝
-  if (knobX > left)
+  if (kx > left)
   {
-    const float hw = (float)(knobX - left) * 0.5f;
+    const float hw = (float)(kx - left) * 0.5f;
     ui::fillRoundRectAA(_surf, (float)left + hw, (float)TRACK_Y, hw, (float)TRACK_HH,
                         (float)TRACK_HH, COL_ACCENT);
   }
@@ -286,84 +333,75 @@ void SettingsFace::drawTrack()
   drawSunShape(_surf, SUN_LX, TRACK_Y, SUN_LR, COL_DIMMER);
   drawSunShape(_surf, SUN_RX, TRACK_Y, SUN_RR, COL_DIM);
 
-  ui::fillCircleAA(_surf, knobX, TRACK_Y, KNOB_R, COL_TEXT);
+  // 按住时旋钮放大一圈：这是「滑块抓住了」唯一的视觉回应（数值和太阳本来就会动，
+  // 但那是结果，不是"我按到了"）
+  const int16_t r = _dragging ? KNOB_R_DRAG : KNOB_R;
+  ui::fillCircleAA(_surf, kx, TRACK_Y, r, COL_TEXT);
 }
 
-void SettingsFace::drawToggle()
+void SettingsFace::drawRowDir()
 {
-  ui::fillRect(_surf, TOG_X0, TOG_Y0, TOG_X1 - TOG_X0 + 1, TOG_Y1 - TOG_Y0 + 1, COL_BG);
+  // 只擦行内一块：卡片本身是纯色，用卡片色铺底等价于重画整卡，但便宜
+  ui::fillRect(_surf, ROW_X0, DIRR_Y0, ROW_X1 - ROW_X0 + 1, DIRR_Y1 - DIRR_Y0 + 1, COL_TILE);
 
-  // 标签右对齐贴住轨道左侧：字宽按字体实测算，换个长点的文案也不会和开关粘在一起
-  const int labelW = cjkTextWidth(FONT_BODY, TOG_LABEL);
-  const int16_t labelRight = TOG_CX - TOG_HW - TOG_LABEL_GAP;
-  cjkDrawText(_surf, labelRight - labelW, TOG_LABEL_Y, FONT_BODY,
-              _shakeEnabled ? COL_TEXT : COL_DIMMER, TOG_LABEL);
+  cjkDrawText(_surf, PAD_L, ROW1_CY + LABEL_DY, FONT_BODY, COL_TEXT, DIR_LABEL);
+
+  // 按钮：实心强调色胶囊 + 底色字，和开关「开」态同一套语言（都是「可以按」的东西）。
+  // 里面写当前角度而不是画图标 —— 90° 和 270° 哪个是「横过来」光看图容易理解反。
+  ui::fillRoundRectAA(_surf, (float)DIR_CX, (float)ROW1_CY, (float)DIR_HW, (float)DIR_HH,
+                      (float)DIR_HH, COL_ACCENT);
+
+  char buf[8];
+  snprintf(buf, sizeof(buf), "%u°", (unsigned)screen::rotation());
+  const int w = cjkTextWidth(FONT_BODY, buf);
+  cjkDrawText(_surf, DIR_CX - w / 2, ROW1_CY + LABEL_DY, FONT_BODY, COL_BG, buf);
+}
+
+void SettingsFace::drawRowToggle()
+{
+  ui::fillRect(_surf, ROW_X0, TOGR_Y0, ROW_X1 - ROW_X0 + 1, TOGR_Y1 - TOGR_Y0 + 1, COL_TILE);
+
+  cjkDrawText(_surf, PAD_L, ROW2_CY + LABEL_DY, FONT_BODY,
+              _shakeEnabled ? COL_TEXT : COL_DIM, TOG_LABEL);
 
   if (_shakeEnabled)
   {
-    // 开：整条填强调色，旋钮用底色挖成「洞」—— 黑底上比白色旋钮更清爽
-    ui::fillRoundRectAA(_surf, (float)TOG_CX, (float)TOG_Y, (float)TOG_HW, (float)TOG_HH,
+    // 开：整条填强调色，旋钮用卡片色挖成「洞」—— 比白色旋钮清爽，也省得画描边
+    ui::fillRoundRectAA(_surf, (float)TOG_CX, (float)ROW2_CY, (float)TOG_HW, (float)TOG_HH,
                         (float)TOG_HH, COL_ACCENT);
-    ui::fillCircleAA(_surf, TOG_CX + TOG_TRAVEL, TOG_Y, TOG_KNOB_R, COL_BG);
+    ui::fillCircleAA(_surf, _knobX, ROW2_CY, TOG_KNOB_R, COL_TILE);
   }
   else
   {
     // 关：只剩一道灰描边，旋钮挪到左边 —— 和「开」拉开对比，一眼能分清状态
-    ui::strokeRoundRectAA(_surf, (float)TOG_CX, (float)TOG_Y, (float)TOG_HW, (float)TOG_HH,
-                          (float)TOG_HH, 1.0f, COL_LINE);
-    ui::fillCircleAA(_surf, TOG_CX - TOG_TRAVEL, TOG_Y, TOG_KNOB_R, COL_DIMMER);
+    ui::strokeRoundRectAA(_surf, (float)TOG_CX, (float)ROW2_CY, (float)TOG_HW, (float)TOG_HH,
+                          (float)TOG_HH, 1.0f, COL_SWITCH);
+    ui::fillCircleAA(_surf, _knobX, ROW2_CY, TOG_KNOB_R, COL_DIMMER);
   }
+}
+
+void SettingsFace::drawCard()
+{
+  ui::fillRoundRectAA(_surf, (float)CX, (float)CARD_CY, (float)CARD_HW, (float)CARD_HH,
+                      (float)CARD_R, COL_TILE);
+  // 分割线从文字左沿画到控件右沿：两头留白，卡片才不像被切断了
+  ui::fillRect(_surf, PAD_L, DIV_Y, PAD_R - PAD_L + 1, 1, COL_LINE);
+
+  drawRowDir();
+  drawRowToggle();
 }
 
 void SettingsFace::flushBox(int16_t x0, int16_t y0, int16_t x1, int16_t y1)
 {
-  if (!_surf.fb || !_panel)
-    return; // 没有画布时绘制直接落在面板上，不用再推
-
-  // 四边向外扩到偶数格：CO5300 的 CASET / RASET 都只按偶数像素格寻址，奇数边界会让
-  // 面板窗口和推过去的像素错开 1 行/1 列（半像素误差逐行累加时还会拉成斜条，太阳那次
-  // 就是这么废的）。上面三块脏区本来就落在偶数格上，这里再兜一次底；多出来的列/行照抄
-  // framebuffer，带不进旧内容。
-  x0 = (int16_t)(x0 & ~1);
-  y0 = (int16_t)(y0 & ~1);
-  x1 = (int16_t)(x1 | 1);
-  y1 = (int16_t)(y1 | 1);
-  if (x1 > SCREEN_W - 1)
-    x1 = SCREEN_W - 1;
-  if (y1 > SCREEN_H - 1)
-    y1 = SCREEN_H - 1;
-
-  int16_t w = x1 - x0 + 1;
-  if (w > STAGE_W)
-    w = STAGE_W; // 按设计不会发生，兜底防止越界写
-
-  if (!_stage)
-  {
-    // 暂存没了就只能整行推（源是整行连续，可以直接传指针；宽 466 也是偶数）
-    _panel->draw16bitRGBBitmap(0, y0, _surf.fb + (size_t)y0 * _surf.w, _surf.w, y1 - y0 + 1);
-    return;
-  }
-
-  // 高度可能超过暂存（太阳块 76 行 > 滑块块 50 行），按偶数高度分带推：
-  // 带高取奇数的话，每条带的窗口又会踩上面那条偶数边界的坑。
-  // STAGE_H 本身已是偶数（76），太阳块正好一次推完，分带只是兜底。
-  const int16_t band = (int16_t)(STAGE_H & ~1);
-  for (int16_t y = y0; y <= y1; y += band)
-  {
-    int16_t h = y1 - y + 1;
-    if (h > band)
-      h = band;
-    for (int16_t row = 0; row < h; row++)
-      memcpy(_stage + (size_t)row * w, _surf.fb + (size_t)(y + row) * _surf.w + x0,
-             (size_t)w * 2);
-    _panel->draw16bitRGBBitmap(x0, y, _stage, w, h);
-  }
+  // 裁剪、四边补到偶数格、按行拷进连续暂存、批量 writePixels、按方向重排，
+  // 全部在 screen::push() 里（以前这一份代码在本文件和媒体页/主页各抄了一遍）
+  screen::push(x0, y0, (int16_t)(x1 - x0 + 1), (int16_t)(y1 - y0 + 1));
 }
 
 void SettingsFace::flushAll()
 {
   if (_canvas)
-    _canvas->flush();
+    screen::pushAll();
 }
 
 void SettingsFace::render()
@@ -373,15 +411,42 @@ void SettingsFace::render()
 
   _canvasGfx->fillScreen(COL_BG);
 
-  ui::drawCentered(_surf, FONT_TITLE, TITLE_Y, COL_TEXT, "设置");
+  // 22px 小字当页名：字号一降，下面那个 67% 才是这一页的主角
+  ui::drawCentered(_surf, FONT_BODY, TITLE_Y, COL_DIM, "设置");
   drawValue();
   drawSunBig();
   drawTrack();
-  drawToggle();
-  ui::drawCentered(_surf, FONT_BODY, HINT_Y, COL_DIM, "拖动滑块调节亮度");
-  ui::drawCentered(_surf, FONT_BODY, BACK_Y, COL_DIMMER, "单击 BOOT 返回");
+  drawCard();
+  // 只留一行提示：滑块（轨道 + 旋钮 + 两头的小太阳）是通用语言，不用写说明书；
+  // 「单击 BOOT 返回」才是屏幕上找不到线索的那个
+  ui::drawCentered(_surf, FONT_BODY, HINT_Y, COL_DIMMER, "单击 BOOT 返回");
 
   flushAll();
+}
+
+bool SettingsFace::stepKnob()
+{
+  if (!_knobAnim)
+    return false;
+
+  const float target = _shakeEnabled ? 1.0f : 0.0f;
+  const uint32_t dt = millis() - _knobT0;
+  float t = (dt >= KNOB_ANIM_MS) ? 1.0f : (float)dt / (float)KNOB_ANIM_MS;
+  t = t * t * (3.0f - 2.0f * t); // smoothstep：两头软、中间快
+  _knobPos = _knobFrom + (target - _knobFrom) * t;
+
+  if (dt >= KNOB_ANIM_MS)
+  {
+    _knobPos = target;
+    _knobAnim = false;
+  }
+
+  // loop 一毫秒能跑到 tick() 好几次，按像素去重：没挪够一格就不推屏
+  const int16_t x = knobX(_knobPos);
+  if (x == _knobX)
+    return false;
+  _knobX = x;
+  return true;
 }
 
 void SettingsFace::tick()
@@ -397,20 +462,24 @@ void SettingsFace::tick()
     return;
   }
 
-  if (!_dirty && !_dirtyToggle)
+  // 没有画布：整屏重画（拖动时会闪，但数值至少是对的）
+  if (!_surf.fb)
   {
+    if (_dirty || _dirtyToggle || _knobAnim)
+    {
+      _dirty = false;
+      _dirtyToggle = false;
+      // 没有画布就别演动画了：直接落到终点，否则中途停住、旋钮永远卡在半路
+      _knobAnim = false;
+      _knobPos = _shakeEnabled ? 1.0f : 0.0f;
+      _knobX = knobX(_knobPos);
+      render();
+    }
     flushPendingSave();
     return;
   }
-  if (!_surf.fb || !_stage)
-  {
-    // 没有画布 / 暂存：整屏重画（拖动时会闪，但数值至少是对的）
-    _dirty = false;
-    _dirtyToggle = false;
-    render();
-    flushPendingSave();
-    return;
-  }
+
+  const bool knobMoved = stepKnob();
 
   if (_dirty)
   {
@@ -422,21 +491,40 @@ void SettingsFace::tick()
     drawTrack();
     flushBox(TRACK_X0, TRACK_Y0, TRACK_X1, TRACK_Y1);
   }
-  if (_dirtyToggle)
+
+  // 开关那一行单独推：和滑块的三块互不重叠，同一次 tick 里可以两块都动
+  if (_dirtyToggle || knobMoved)
   {
     _dirtyToggle = false;
-    drawToggle();
-    flushBox(TOG_X0, TOG_Y0, TOG_X1, TOG_Y1);
+    drawRowToggle();
+    flushBox(ROW_X0, TOGR_Y0, ROW_X1, TOGR_Y1);
   }
 
   // 画面已经推出去了，这才轮到写 flash
   flushPendingSave();
 }
 
+int16_t SettingsFace::takeRotationRequest()
+{
+  const int16_t r = _pendingRot;
+  _pendingRot = -1;
+  return r;
+}
+
 bool SettingsFace::onTouch(int16_t x, int16_t y)
 {
-  // 开关行：整条横带都算命中，x 不判（理由见 TOG_HIT_Y0 那段注释）。
-  // 判断放在滑块前面：两者只在 250 这一条线上相接，不会互相抢。
+  // 卡片上半：屏幕方向。点一下 +90°，0→90→180→270→0 循环。
+  // 这里只挂请求不自己改 —— 改方向要重绘所有页面 + 亮度斜坡，是 main 的事。
+  if (y >= DIR_HIT_Y0 && y <= DIR_HIT_Y1)
+  {
+    // 表里必须用 uint16_t：270 装不进 uint8_t（{90,180,270,0} 的花括号初始化
+    // 会被 C++ 判成 narrowing conversion 直接报错）
+    static const uint16_t NEXT[4] = {90, 180, 270, 0};
+    _pendingRot = (int16_t)NEXT[(screen::rotation() / 90) & 3];
+    return true;
+  }
+
+  // 卡片下半：晃动翻页
   if (y >= TOG_HIT_Y0 && y <= TOG_HIT_Y1)
   {
     setShakeEnabled(!_shakeEnabled);
@@ -448,6 +536,7 @@ bool SettingsFace::onTouch(int16_t x, int16_t y)
     return false;
 
   _dragging = true;
+  _dirty = true; // 旋钮要放大一圈
   applyTouchX(x);
   return true;
 }
@@ -467,6 +556,7 @@ void SettingsFace::onTouchRelease()
   if (!_dragging)
     return;
   _dragging = false;
+  _dirty = true; // 旋钮缩回原尺寸
   // 只在松手时落盘：拖动过程中每秒几十次 NVS 写入会把 flash 写坏
   save();
 }

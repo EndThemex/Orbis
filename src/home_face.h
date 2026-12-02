@@ -111,7 +111,6 @@ private:
   CjkSurface _surf = {nullptr, 0, 0, nullptr};
 
   Battery *_bat = nullptr;
-  uint16_t *_stage = nullptr;   // 局部推屏的暂存：按行拷成连续位图再推
   uint16_t *_tiles = nullptr;   // 功能图标 sprite：APP_COUNT 块 120×120，PSRAM
   uint32_t _batRev = 0;         // 已经画出来的电池状态版本
   uint32_t _pulseStep = 0xFFFFFFFFu; // 充电呼吸动画当前走到了第几步

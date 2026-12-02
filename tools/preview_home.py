@@ -559,6 +559,30 @@ def apply_bezel(s, color=None, r=SCREEN_R):
                 s.blend(x, y, color, cov)
 
 
+def rotate_fb(fb, deg, s=None):
+    """把「逻辑序」帧缓冲转成「面板序」——和 src/screen.cpp 的 push() 同一套映射。
+
+    deg 是「内容顺时针转多少」，只支持 0/90/180/270：面板的 MADCTL 没有 MV 位，
+    90/270 只能这样在软件层转。预览脚本带上它，不烧板子也能验收方向。
+    s 只是为了 tools/check_rotate.py 能在小尺寸上画示意图，正常留空。
+    """
+    if deg == 0:
+        return fb
+    s = s or SCREEN_W
+    out = [0] * (s * s)
+    for y in range(s):
+        base = y * s
+        for x in range(s):
+            v = fb[base + x]
+            if deg == 90:
+                out[x * s + (s - 1 - y)] = v
+            elif deg == 180:
+                out[(s - 1 - y) * s + (s - 1 - x)] = v
+            else:  # 270
+                out[(s - 1 - x) * s + y] = v
+    return out
+
+
 def save_png(path, fb):
     rows = bytearray()
     for y in range(SCREEN_H):

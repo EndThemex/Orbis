@@ -1,7 +1,6 @@
 #include "media_face.h"
 
 #include <Arduino.h>
-#include <esp_heap_caps.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -9,6 +8,7 @@
 #include "board_pins.h"
 #include "cjk_font.h"
 #include "config.h"
+#include "screen.h"
 #include "ui_draw.h"
 
 // 抗锯齿几何统一在 ui_draw.h 里，这里只把用到的几个引进当前作用域，
@@ -67,12 +67,6 @@ static const uint32_t FRAME_MS = 33;               // 增量刷新周期（约 3
 static const float DEG2RAD_F = 0.0174532925f;      // 角度 → 弧度
 static const float RING_TIP_MARGIN_DEG = 1.0f;     // 弧尖两侧多补的角度（约 4px）
 static const float RING_REDRAW_DEG = 6.0f;         // 单帧跳变超过这个角度就整屏重绘
-
-// 局部推屏暂存：宽上限取时间文字矩形（176），高上限取进度环脏矩形（8° 弧约 40px，
-// 四边再对齐到偶数格最多各多 1px → 42）。脏矩形按行拷成连续位图后再交给面板，
-// 写入量才跟「真正变化的像素」成正比。
-static const int16_t STAGE_W = 176;
-static const int16_t STAGE_H = 48;
 
 enum
 {
@@ -250,14 +244,8 @@ void MediaFace::begin(Arduino_GFX *panel, Arduino_Canvas *canvas, AmsClient *ams
   if (!_bandBuf)
     Serial.println("[UI] marquee buffer alloc FAILED, 超长文字仍用省略号");
 
-  // 局部推屏暂存（176x48x2 ≈ 17KB）：只在推脏区和滚动带时才用，放 PSRAM，
-  // PSRAM 不可用时退回内部 RAM
-  const size_t stageBytes = (size_t)STAGE_W * STAGE_H * 2;
-  _stageBuf = (uint16_t *)heap_caps_malloc(stageBytes, MALLOC_CAP_SPIRAM);
-  if (!_stageBuf)
-    _stageBuf = (uint16_t *)malloc(stageBytes);
-  if (!_stageBuf)
-    Serial.println("[UI] partial flush buffer alloc FAILED, 退回整行推屏");
+  // 局部推屏不再自己准备暂存：screen::push() 统一按行拷 + 批量推
+  // （以前这里还有一块 176x48 的 _stageBuf，现在省掉了 17KB）
 }
 
 void MediaFace::drawNoteIcon(int16_t cx, int16_t cy, int16_t scale, uint16_t color)
@@ -375,9 +363,9 @@ void MediaFace::paintMarquee(int slot, bool toPanel)
   }
 
   // bw / bh 都是偶数（SCROLL_W 是偶数，字体行高 30 / 40 也是偶数），m.yTop 由布局
-  // 常量给（138 / 208 / 240，全是偶数），所以这块窗口天然满足 CO5300 的偶数边界：
-  // 起笔列 = (466 - bw) / 2 必为偶数列。改 SCROLL_W 或挪文字行时必须保持这个约束，
-  // 否则这里直接推 _bandBuf 就会和面板窗口差半格（画布内容却是对的，整屏重绘才正常）。
+  // 常量给（138 / 208 / 240，全是偶数），起笔列 = (466 - bw) / 2 也必为偶数 ——
+  // 这块窗口本来就落在偶数格上。screen::push() 里还会兜一次底，但别指望它兜：
+  // 对齐是在面板坐标里做的，90°/270° 下逻辑 x 对应面板 y，这里的偶数在那边不成立。
   const int16_t x0 = (SCREEN_W - bw) / 2;
   const int16_t y0 = m.yTop;
 
@@ -390,7 +378,14 @@ void MediaFace::paintMarquee(int slot, bool toPanel)
              (size_t)bw * 2);
   }
   if (toPanel || !fb)
-    _panel->draw16bitRGBBitmap(x0, y0, _bandBuf, bw, bh);
+  {
+    if (fb)
+      // 内容刚同步进 canvas，从 canvas 推，方向切换才会跟着转
+      screen::push(x0, y0, bw, bh);
+    else
+      // 没有画布（分配失败）时的退化路径：直接推带区缓冲，转不了方向但至少有字
+      _panel->draw16bitRGBBitmap(x0, y0, _bandBuf, bw, bh);
+  }
 }
 
 void MediaFace::repaintMarquee()
@@ -590,77 +585,24 @@ void MediaFace::render(const MediaInfo &info, AmsLinkState link)
     drawControls(info.playState == AMS_STATE_PLAYING, _pressedCmd);
 
   if (_canvas)
-    _canvas->flush();
+    screen::pushAll();
 }
 
 // ---------------- 局部刷新 ----------------
 
-// 把 framebuffer 里的一块脏矩形推给面板。
+// 把 framebuffer 里的一块脏矩形推给面板 —— 只推脏矩形本身，不推整行宽。
 //
-// 早期版本按「整行宽 466」推屏：进度环每帧只改约 10x10px，却要推 466x15 ≈ 14KB，
-// 按 QSPI 80MHz（约 40MB/s）算要 350µs，相当于面板 60Hz 扫描的 10 条线。写入窗口
-// 里还夹着歌名 / 歌手 / 时间的行，写与扫描重叠那几行会出现 1px 级的行错位，
-// 22px 灰阶细笔画上肉眼就是「文字上下抖」。
+// 早期版本按「整行宽 466」推：进度环每帧只改约 10x10px，却要推 466x15 ≈ 14KB，
+// 按 QSPI 80MHz（约 40MB/s）算 350µs，相当于面板 60Hz 扫描的 10 条线；写入窗口
+// 还夹着歌名 / 歌手 / 时间的行，写与扫描重叠那几行会出 1px 级行错位，22px 灰阶
+// 细笔画上肉眼就是「文字上下抖」。
 //
-// 这里只推脏矩形本身：源的跨行不连续（stride 是 SCREEN_W），而 Arduino_TFT 的
-// draw16bitRGBBitmap 会把源指针当连续 w*h 像素读，直接从 fb 里取子矩形会让第二行
-// 起整体错位，所以先按行拷进暂存缓冲，再一次推成连续位图。
-//
-// ---- 为什么四条边都要对齐到偶数 ----
-// CO5300 的 CASET / RASET 只按偶数像素格寻址（面板内部会把窗口边界对齐到偶数），
-// 起点或宽高是奇数时，面板的窗口和我们推过去的像素就错开 1 行 / 1 列：
-// 内容没丢，但整块被挪了一格，块内和块外的接缝处看得见「错位」。
-// 整屏 flush 因为恒为 (0,0,466,466) 一直是对的，所以症状是「静态正常、一动就歪」。
-// 进度环的脏矩形是浮点包围盒算出来的，x0 / y0 / 宽 / 高 随机带奇数，正好踩这个坑；
-// 时间文字和滚动带区本身是偶数，但统一在这里兜底，以后改布局也不必再想这件事。
+// 裁剪、四边补到偶数格、按行拷进连续暂存、批量 writePixels 推屏，全部搬进了
+// screen::push()（那块代码以前在三个页面各抄一份，偶数对齐的坑也是各踩一遍）。
+// 这里只剩「我要推哪一块」这一件事。
 void MediaFace::flushRect(int16_t x, int16_t y, int16_t w, int16_t h)
 {
-  if (!_surf.fb || !_panel || w <= 0 || h <= 0)
-    return;
-
-  if (x < 0)
-  {
-    w += x;
-    x = 0;
-  }
-  if (y < 0)
-  {
-    h += y;
-    y = 0;
-  }
-  if (x + w > SCREEN_W)
-    w = SCREEN_W - x;
-  if (y + h > SCREEN_H)
-    h = SCREEN_H - y;
-  if (w <= 0 || h <= 0)
-    return;
-
-  // 四边向外扩到偶数格：上 / 左向下取偶，下 / 右向上取偶。
-  // 多出来的那一列 / 一行照抄 framebuffer 里的内容（那里本来就是要显示的像素），
-  // 所以扩出来不会带进任何旧内容。
-  int16_t x1 = (int16_t)((x + w - 1) | 1);
-  int16_t y1 = (int16_t)((y + h - 1) | 1);
-  if (x1 > SCREEN_W - 1)
-    x1 = SCREEN_W - 1;
-  if (y1 > SCREEN_H - 1)
-    y1 = SCREEN_H - 1;
-  x = (int16_t)(x & ~1);
-  y = (int16_t)(y & ~1);
-  w = (int16_t)(x1 - x + 1);
-  h = (int16_t)(y1 - y + 1);
-
-  if (_stageBuf && w <= STAGE_W && h <= STAGE_H)
-  {
-    for (int16_t row = 0; row < h; row++)
-      memcpy(_stageBuf + (size_t)row * w, _surf.fb + (size_t)(y + row) * SCREEN_W + x,
-             (size_t)w * 2);
-    _panel->draw16bitRGBBitmap(x, y, _stageBuf, w, h);
-    return;
-  }
-
-  // 暂存缓冲不可用/矩形超限：退回整行宽推屏（源是整行连续，可以直接传指针；
-  // 起点 0、宽 SCREEN_W = 466 也是偶数，满足面板的窗口对齐要求）
-  _panel->draw16bitRGBBitmap(0, y, _surf.fb + (size_t)y * SCREEN_W, SCREEN_W, h);
+  screen::push(x, y, w, h);
 }
 
 // 进度环：只补「旧弧尖 → 新弧尖」那一小块，弧尖本身按 1px 覆盖率过渡

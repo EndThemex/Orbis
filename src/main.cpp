@@ -16,6 +16,7 @@
 #include "config.h"
 #include "home_face.h"
 #include "media_face.h"
+#include "screen.h"
 #include "settings_face.h"
 #include "shake_detect.h"
 #include "te_sync.h"
@@ -298,6 +299,32 @@ static void screenWake()
   Serial.println("[PWR] screen on");
 }
 
+// ---------------- 屏幕方向切换 ----------------
+// 面板本身不支持 90/270（CO5300 没有 MV 位），旋转是 screen::push() 在推屏时
+// 把像素重排出来的。所以「切方向」不需要重新初始化面板，只要：改状态 → 让当前
+// 页面整屏重绘 → 按新角度推一帧。所有页面的绘制代码都还在逻辑坐标系里，不用动。
+static void applyScreenRotation(uint16_t deg)
+{
+  if (!screen::setRotation(deg))
+    return;
+
+  // 整屏重排要几十毫秒。方向切换是低频操作，允许这里阻塞：
+  // 先压黑遮住那一下，再分几级把亮度拉回来 —— 观感像「换了个界面」，
+  // 而不是「画面抖了一下」。
+  gfx->setBrightness(0);
+  invalidateActive();
+  tickActive();
+  const uint8_t target = settings.brightness();
+  // 循环变量必须是 int：b 用 uint8_t 的话 240 + 45 会回绕成 29，条件永远成立 → 死循环
+  for (int b = 60; b < (int)target; b += 45)
+  {
+    gfx->setBrightness((uint8_t)b);
+    delay(25);
+  }
+  gfx->setBrightness(target);
+  Serial.printf("[UI] rotation %u\n", (unsigned)deg);
+}
+
 static void pollTouch()
 {
   // 10ms 一采（原来是 20ms）：快速滑动时手指 20ms 能走 40px 以上，
@@ -308,6 +335,11 @@ static void pollTouch()
 
   int16_t x[1] = {0}, y[1] = {0};
   const uint8_t points = touch.getPoint(x, y, 1);
+
+  // 触摸芯片报的是面板坐标；界面按逻辑坐标画，所以一进来就换成逻辑坐标。
+  // 换在这一处，后面所有命中判定、滑动位移、lastTouchX/Y 全都自动跟着方向走。
+  if (points > 0)
+    screen::toLogical(x[0], y[0]);
 
   if (points == 0)
   {
@@ -391,6 +423,11 @@ static void pollTouch()
   {
     const bool hit = settings.onTouch(x[0], y[0]);
     Serial.printf("[TOUCH] down (%d,%d) pts=%u slider=%d\n", x[0], y[0], points, hit);
+    // 「屏幕方向」那一行点完只是把请求挂起来，真正改方向（重绘 + 亮度斜坡）
+    // 在这里做，设置页自己不用操心推屏顺序
+    const int16_t req = settings.takeRotationRequest();
+    if (req >= 0)
+      applyScreenRotation((uint16_t)req);
     break;
   }
   case APP_MEDIA:
@@ -578,6 +615,8 @@ void setup()
 
   initDisplay();
   Arduino_Canvas *canvas = createCanvas();
+  // 放在各页面 begin() 之前：它要从 NVS 读回方向，并按当前角度确定推屏参数
+  screen::begin(gfx, canvas);
 
   home.begin(gfx, canvas, &battery);
   media.begin(gfx, canvas, &ams);
@@ -619,7 +658,13 @@ void loop()
   // 动画期间不触发 —— swipe() 自己也挡了 _animating，这里只是省一次空调用。
   // 开关关掉时连 poll() 都不调：QMI8658 在 I2C 上，每拍 10ms 一次读也是笔开销；
   // 关掉后 >1s 的空档正好让下次打开时自动重置重力基准，不用额外处理。
-  if (screenOn && currentApp == APP_HOME && settings.shakeEnabled())
+  //
+  // 方向 != 0 时整条关掉：shake_detect 的判据是「只看映射到屏幕上方的那一根轴」
+  // （SHAKE_UP_AXIS），转 90° 后"屏幕上方"在加速度计坐标系里换了一根轴，
+  // 判据直接失效。为它做一套随角度变化的轴映射要重新校准一次，性价比很低 ——
+  // 圆屏本来就是触摸优先，晃动翻页在横装/反装时先让位。
+  if (screenOn && currentApp == APP_HOME && settings.shakeEnabled() &&
+      screen::rotation() == 0)
   {
     const int8_t dir = shake.poll();
     if (dir != 0 && !home.animating())

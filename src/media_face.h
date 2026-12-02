@@ -87,5 +87,4 @@ private:
 
   Marquee _marquee[3] = {};
   uint16_t *_bandBuf = nullptr;   // 滚动带区渲染缓冲（PSRAM）
-  uint16_t *_stageBuf = nullptr;  // 局部推屏暂存（PSRAM，按行拷成连续位图）
 };

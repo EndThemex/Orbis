@@ -8,6 +8,7 @@
 #include "battery.h"
 #include "board_pins.h"
 #include "cjk_font.h"
+#include "screen.h"
 #include "te_sync.h"
 #include "ui_draw.h"
 
@@ -199,10 +200,8 @@ void HomeFace::begin(Arduino_GFX *panel, Arduino_Canvas *canvas, Battery *bat)
   _surf.h = SCREEN_H;
   _surf.gfx = panel;
 
-  if (!_stage)
-    _stage = (uint16_t *)malloc((size_t)BATT_BOX_W * BATT_BOX_H * 2);
-  if (!_stage)
-    Serial.println("[UI] home 电池暂存分配失败，电量指示退化为整屏重绘");
+  // 电池框的局部推屏不再需要自己的暂存：screen::push() 内部统一处理
+  // （0° 下它会按行拷进自己的 stage，90/270 下顺便做重排）
 
   // 功能图标各预渲染成 sprite（PSRAM）：翻页时图标每帧都换位置，
   // 实时画一个直径 110 的抗锯齿图形每帧要跑十几万次覆盖率混合，
@@ -268,10 +267,10 @@ void HomeFace::flush()
 {
   // 推屏卡在面板帧首（TE 上升沿）：一次推屏 17~20ms，横跨面板 16.7ms 的刷新
   // 边界时屏幕上半旧帧、下半新帧，滑动时就是一条肉眼可见的撕裂线。
-  // TE 没接好会自动禁用（见 te_sync.cpp），这里不用关心
+  // TE 没接好会自动禁用（见 te_sync.cpp），这里不用关心。
+  // 只在主页等 TE：媒体页推的是小条带，等了反而拖慢滚动。
   teSyncWait();
-  if (_canvas)
-    _canvas->flush();
+  screen::pushAll();
 }
 
 // 一段文字「墨迹」的垂直中心（相对行顶）。百分比要和电池图标上下居中时必须按墨迹量：
@@ -590,15 +589,10 @@ void HomeFace::drawBattery()
 
 void HomeFace::flushBatteryBox()
 {
-  // fb 为空（没有 canvas）时绘制直接落在面板上，不需要再推一次
-  if (!_surf.fb || !_panel || !_stage)
-    return;
-
-  for (int16_t row = 0; row < BATT_BOX_H; row++)
-    memcpy(_stage + (size_t)row * BATT_BOX_W,
-           _surf.fb + (size_t)(BATT_BOX_Y0 + row) * _surf.w + BATT_BOX_X0,
-           (size_t)BATT_BOX_W * 2);
-  _panel->draw16bitRGBBitmap(BATT_BOX_X0, BATT_BOX_Y0, _stage, BATT_BOX_W, BATT_BOX_H);
+  // 只推电池那一块。以前是「按行拷进 _stage 再 draw16bitRGBBitmap」，
+  // 现在交给 screen::push()：它内部同样按行拷（0° 下），但用批量 writePixels
+  // 推屏，比驱动里逐像素 write16 快得多；90/270 下这块也会跟着转。
+  screen::push(BATT_BOX_X0, BATT_BOX_Y0, BATT_BOX_W, BATT_BOX_H);
 }
 
 void HomeFace::render()
@@ -774,9 +768,9 @@ void HomeFace::tick()
   if (!dirty)
     return;
 
-  if (!_surf.fb || !_stage)
+  if (!_surf.fb)
   {
-    // 没有画布 / 暂存时的兜底：整屏重画（第一帧会闪一下，但不会停在旧电量上）
+    // 没有画布时的兜底：整屏重画（第一帧会闪一下，但不会停在旧电量上）
     render();
     return;
   }
