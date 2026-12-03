@@ -29,8 +29,14 @@ void teSyncEnableOutput(Arduino_DataBus *bus);
 // 配 GPIO13 中断 + 自检（setup 里调一次）
 void teSyncInit();
 
-// 推屏前调：等下一个 TE 上升沿（超时直接返回）
-void teSyncWait();
+// 推屏前调：等下一个 TE 上升沿。
+// 返回 true = 确实等到了帧首；false = 超时 / 未启用（调用方照常推屏即可）。
+//
+// 想拿它当帧节拍（Bloub 就是这么用的），一定要**在开始算这一帧之前**调：
+// 等帧首 → 算 → 推，整段都落在帧首之后；反过来「先算再等」，算的这几毫秒
+// 就白过了帧首，一旦这一帧的总耗时超过 16.7ms，等待会再跨一个边沿，
+// 于是每帧吃掉两个面板帧（白白腰斩一半帧率）。
+bool teSyncWait();
 
 // 当前是否真的在等 TE（诊断用）
 bool teSyncActive();

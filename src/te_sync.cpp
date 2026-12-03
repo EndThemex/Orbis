@@ -49,10 +49,10 @@ void teSyncInit()
                 (unsigned)TE_PROBE_MS, (unsigned long)s_edges);
 }
 
-void teSyncWait()
+bool teSyncWait()
 {
   if (!s_enabled)
-    return;
+    return false;
 
   const uint32_t start = micros();
   const uint32_t base = s_edges;
@@ -66,10 +66,11 @@ void teSyncWait()
         s_enabled = false;
         Serial.println("[LCD] TE 连续超时，同步自动禁用");
       }
-      return;
+      return false;
     }
   }
   s_missStreak = 0;
+  return true;
 }
 
 bool teSyncActive()

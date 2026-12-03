@@ -6,6 +6,7 @@
 
 #include "board_pins.h"
 #include "screen.h"
+#include "te_sync.h"
 #include "ui_draw.h"
 
 // ============================================================
@@ -70,7 +71,15 @@ static const float NOTIF_MARGIN = 0.054f;
 static const float TAU = 6.28318531f;
 static const float DEG = 0.01745329f;
 
-// 帧节流：整屏一帧要搬 434KB，30fps 是这块屏的实际上限
+// 帧节拍：一帧跨几个面板帧。1 = 60fps（面板原生），2 = 30fps。
+//
+// 只推眼睛那一小块时一帧连绘制带推屏才 3~6ms，60fps 完全跑得动；眼睛是跟着
+// 视线漂移慢慢动的，60fps 和 30fps 的差别一眼就能看出来（30fps 像在「一格一格
+// 挪」）。想省电改成 2，撕裂不会回来 —— 每帧照样卡在帧首，只是隔一帧推一次。
+static const uint32_t FRAME_DIV = 1;
+
+// TE 不可用时的兜底节流（保守取 30fps）。正常路径根本走不到这里：
+// 真实节拍是「等 FRAME_DIV 个 TE 边沿」，见 tick()。
 static const uint32_t FRAME_MS = 33;
 
 // ---------------- 待机自动切换 ----------------
@@ -764,9 +773,33 @@ void BloubFace::tick()
   if (!_gfx)
     return;
 
-  const uint32_t nowMs = millis();
-  if (!_forceDraw && nowMs - _lastFrameMs < FRAME_MS)
+  // ---- 帧节拍：先等面板帧首，再开始算姿势 ----
+  //
+  // 顺序很关键。要是「先算再等」，算的这 2~3ms 就白过了帧首，推屏起点被推到
+  // 帧首之后 3ms；而一旦这一帧的算 + 推超过 16.7ms，等待本身又跨到下一个边沿，
+  // 于是每帧都吃掉两个面板帧（白白腰斩到 30fps）。放在最前面等，算和推整段都
+  // 落在帧首之后，节拍严格等于 FRAME_DIV 个面板帧，相位也恒定。
+  //
+  // 为什么不能用 millis 节流：33ms 和面板的 16.7ms 不是整数倍，每帧落盘的相位
+  // 都漂一点 —— 漂到「推屏刚被扫描线追上」的那几帧就是横断层，隔几帧又来一次，
+  // 所以症状是「一阵一阵的」而不是稳定的。跟着边沿走，相位不变。
+  //
+  // 强制帧（进页面 / 息屏唤醒）只等一个边沿：整屏推 434KB 要 18ms，比一个刷新
+  // 周期还长，从半路开始写必然撕一条 —— 而那正是换页后的第一眼，最不该撕。
+  if (teSyncActive())
+  {
+    const uint32_t n = _forceDraw ? 1 : FRAME_DIV;
+    for (uint32_t i = 0; i < n; i++)
+      if (!teSyncWait())
+        break;    // 超时 / 中途被禁用：这一帧照画，别把动画卡住
+  }
+  else if (!_forceDraw && millis() - _lastFrameMs < FRAME_MS)
     return;
+
+  // 时间戳必须在「等完帧首」之后再取。等之前取的话，这一帧的姿势时间会比真正
+  // 推屏的时刻早 0~16.7ms，而且每帧早的量还不一样 —— 动画时间轴抖成一片，
+  // 就是那种「明明 60fps 却看着一顿一顿」的怪现象。
+  const uint32_t nowMs = millis();
   _lastFrameMs = nowMs;
 
   const float t = nowMs / 1000.0f - _t0;
@@ -1488,7 +1521,11 @@ void BloubFace::renderFrame(bool full)
     // （顺带记一笔：canvas->flush() 里是 draw16bitRGBBitmap，它内部是**逐像素
     //  write16**，不是整块 writePixels —— 以前这段注释写反了。）
     flushRect({0, 0, (int16_t)(SCREEN_W - 1), (int16_t)(SCREEN_H - 1)});
-    _lastDirty = {0, 0, (int16_t)(SCREEN_W - 1), (int16_t)(SCREEN_H - 1)};
+    // 整屏刚铺过底色，屏幕上已经没有任何「上一帧的眼睛」了。下一帧要擦的只是
+    // 这一帧画出去的那些东西（_dirty 里正好是眼睛 / 轨道 / 蓝点的包围盒）。
+    // 这里千万别沿用「整屏」—— 否则进页面后的第二帧就会再推一次 434KB，
+    // 白白多花 18ms 才落到「只推一小块」的稳态。
+    _lastDirty = _dirty;
   }
   else
   {
@@ -1501,14 +1538,38 @@ void BloubFace::renderFrame(bool full)
   }
 }
 
+// 推屏。眼睛快速甩动时看得见的那条横断层，是两个原因叠出来的，这里各堵一个：
+//
+// 1) **推屏必须跑在面板扫描线前面**（等待本身放在 tick() 最前面，这里只负责推）。
+//    CO5300 是边扫描边读 GRAM 的：写进去的像素要等扫描线走到那一行才会被看见。
+//    如果在扫描线正经过眼睛时往里写，眼睛上半是新的、下半是旧的 —— 横着一条
+//    断面。主页早就这么干了（HomeFace::flush 里的 teSyncWait），Bloub 之前漏了，
+//    所以偏偏这一页的表情一动就露断层。从帧首开始写、并且写得比扫描线快，
+//    整块就是「一帧之内换完」，看不见中间态。
+//
+// 2) **只推脏区那一块，不推整行**。以前一律按整行推，理由写的是「多推的列
+//    每行只要 0.8µs，比 memcpy 便宜」—— 这个数算错了：466px×2B 走 80MHz QSPI
+//    理论 23µs，实测有效带宽约 24MB/s（writePixels 每 2KB 重排一次再阻塞 DMA），
+//    也就是约 39µs 一行，多推 300 列每行白扔 25µs。眼睛只占中间 170 列，
+//    按整行推等于把 2.7 倍的字节灌进总线：一条 170×220 的脏区，按矩形推 3ms，
+//    按整行推 8.5ms。推屏一慢，「跑在扫描线前面」这条前提就没了，断层又回来。
+//    代价是 0° 下子矩形不能再零拷贝，得先在 screen::push 里重排进 _stage；
+//    那一遍是逐行 memcpy（220 行 × 2~3µs ≈ 0.7ms），比省下的 5.5ms 便宜太多。
+//    整屏那种情况（w == SCREEN_W）仍然走零拷贝；「几乎整行」的脏区在
+//    screen::push 里也会被扩成整行，同样命中零拷贝。
 void BloubFace::flushRect(const Rect &r)
 {
-  // 脏区一律按「整行宽 + 脏区竖直范围」推，不按脏区宽度抠：
-  //   framebuffer 是 466 的 stride，抠矩形就得先 memcpy 到一块连续暂存；
-  //   整行宽意味着 fb 的 y..y+h-1 这一段**本来就是连续的**，screen::push()
-  //   在 0° 下会零拷贝直接喂总线，代价只是多推 (466 - 脏区宽) 列 ——
-  //   QSPI 上每行约 0.8µs，比一次 memcpy 便宜得多。
-  // 竖直裁剪、上下边界补到偶数格、90/180/270 的重排全部由 screen::push() 负责
+  // 帧首已经在 tick() 里等过了，这里只管把像素推出去
+  // 竖直 / 水平裁剪、四边补到偶数格、90/180/270 的重排全部由 screen::push() 负责
   // （为什么不用 draw16bitRGBBitmap、为什么不能按行反复调 writePixels，见 screen.cpp）。
-  screen::push(0, r.y0, SCREEN_W, (int16_t)(r.y1 - r.y0 + 1));
+#if BLOUB_PROFILE
+  const uint32_t t1 = micros();
+#endif
+  screen::push(r.x0, r.y0, (int16_t)(r.x1 - r.x0 + 1), (int16_t)(r.y1 - r.y0 + 1));
+#if BLOUB_PROFILE
+  // 调试打点：这几个数就是「真在搬像素」的时间。一帧的总时间 = 算姿势 + 推屏
+  // （见 tick() 里那行 frame avg），推屏约占一半时才是真的卡在带宽上。
+  Serial.printf("[BLOUB]   push %luus %dx%d\n", (unsigned long)(micros() - t1),
+                (int)(r.x1 - r.x0 + 1), (int)(r.y1 - r.y0 + 1));
+#endif
 }
