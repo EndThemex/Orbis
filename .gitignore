@@ -19,6 +19,16 @@ __pycache__/
 *.tmp
 *.bak
 *.swp
+*.crdownload
+
+# ---- 地图原始数据 / OSRM 中间件（体积大、可重新下载，不入库）----
+# 省级 PBF 一个就几十 MB，osrm-* 一套下来几百 MB；要复现就按 docs/map/02 第 10 节重下重建
+*.osm.pbf
+*.osrm*
+docs/map/preview_tiles/
+docs/map/preview_assets/
+# build_map.py 的产物（23MB 起，随时能按 bbox 重出；拷到卡上的是它，不进库）
+docs/map/sd_map/
 
 # ---- 操作系统 ----
 .DS_Store
