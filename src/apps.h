@@ -17,5 +17,6 @@ enum AppId : uint8_t
   APP_MEDIA,       // 媒体遥控（BLE + AMS）
   APP_BLOUB,       // bloub：会眨眼的小墨点
   APP_SETTINGS,    // 设置：屏幕亮度（存 NVS，重启保持）
+  APP_MAP,         // 离线导航：SD 卡地图 + UART GPS
   APP_NONE = 0xFF, // 不是任何页面：主页没点中图标
 };

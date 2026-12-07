@@ -115,6 +115,7 @@ enum TileIcon : uint8_t
   ICON_NOTE,
   ICON_BLOB,
   ICON_GEAR,
+  ICON_PIN,
 };
 
 struct HomeTile
@@ -130,6 +131,7 @@ static const HomeTile APPS[] =
 {
   {APP_MEDIA, "媒体", "播放控制", ICON_NOTE, 28},
   {APP_BLOUB, "Bloub", "眨眼小墨点", ICON_BLOB, 52},
+  {APP_MAP, "地图", "离线导航", ICON_PIN, 55},
   {APP_SETTINGS, "设置", "屏幕亮度", ICON_GEAR, 55},
 };
 
@@ -158,6 +160,21 @@ static void drawTileIcon(const CjkSurface &s, const HomeTile &tile, int16_t cx, 
     // 齿轮按「齿顶半径」给尺寸：r=55 时外径 110，和 Bloub 白团（104）看着一般大
     ui::drawGearIcon(s, cx, cy, (float)tile.iconScale, COL_ACCENT);
     break;
+  case ICON_PIN:
+  {
+    // 定位针：上面一个圆、下面一个尖，中间挖个洞。
+    // 高度按 scale 给（r=55 → 墨迹约 110 高），圆心比几何中心偏上，让整体墨迹居中。
+    const int16_t r = tile.iconScale;
+    const int16_t headR = (int16_t)(r * 0.62f + 0.5f);   // 圆头半径
+    const int16_t headY = (int16_t)(cy - r * 0.33f);     // 圆头中心
+    const int16_t tipY = (int16_t)(cy + r * 0.98f);      // 针尖
+    // 三角形的底边要比圆头窄一点，否则两侧会鼓出圆外的小尖角
+    ui::fillTriangleAA(s, cx, tipY, cx - (int16_t)(headR * 0.71f), headY,
+                       cx + (int16_t)(headR * 0.71f), headY, COL_ACCENT);
+    ui::fillCircleAA(s, cx, headY, headR, COL_ACCENT);
+    ui::fillCircleAA(s, cx, headY, (int16_t)(headR * 0.38f + 0.5f), COL_BG);
+    break;
+  }
   case ICON_NOTE:
   default:
     // 音符墨迹重心偏左（符头在左、旗在右），右移半个 scale 做视觉居中

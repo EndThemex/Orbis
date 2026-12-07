@@ -14,7 +14,10 @@
 #include "bloub_face.h"
 #include "board_pins.h"
 #include "config.h"
+#include "gps_nmea.h"
 #include "home_face.h"
+#include "map_data.h"
+#include "map_face.h"
 #include "media_face.h"
 #include "screen.h"
 #include "settings_face.h"
@@ -32,6 +35,11 @@ static HomeFace home;
 static MediaFace media;
 static BloubFace bloub;
 static SettingsFace settings;
+
+// 离线导航三件套：数据层（SD + 地图块 + 路线）、GPS 解析、页面
+static MapData mapData;
+static GpsNmea gps;
+static MapFace nav;
 
 // 当前显示的功能页；APP_NONE 只用于「还没进过任何页面」的初始状态
 static AppId currentApp = APP_NONE;
@@ -148,6 +156,9 @@ static void invalidateActive()
   case APP_SETTINGS:
     settings.invalidate();
     break;
+  case APP_MAP:
+    nav.invalidate();
+    break;
   case APP_HOME:
   default:
     home.invalidate();
@@ -168,6 +179,9 @@ static void tickActive()
   case APP_SETTINGS:
     settings.tick();
     break;
+  case APP_MAP:
+    nav.tick();
+    break;
   case APP_HOME:
   default:
     home.tick();
@@ -183,6 +197,13 @@ static void enterApp(AppId app)
   const AppId prev = currentApp;
   currentApp = app;
   Serial.printf("[UI] enter app %d\n", (int)app);
+
+  // 导航页是唯一按需上电的页面：GPS 串口进页才开、退页就关（省电，也不占着 UART1）。
+  // 挂 SD 也放在进页时做（而不是 setup）：不用地图的人不该为它多等两百毫秒。
+  if (prev == APP_MAP)
+    nav.onLeave();
+  if (app == APP_MAP)
+    nav.onEnter();
 
   // 回主页一律从功能页开始：状态页是「顺路看一眼」的，
   // 下次回来应该先看到能点的图标
@@ -430,6 +451,10 @@ static void pollTouch()
       applyScreenRotation((uint16_t)req);
     break;
   }
+  case APP_MAP:
+    // 导航页一期没有可点的东西；这里必须显式吃掉，否则会落到下面的 media 分支
+    nav.onTouch(x[0], y[0]);
+    break;
   case APP_MEDIA:
   default:
   {
@@ -622,6 +647,7 @@ void setup()
   media.begin(gfx, canvas, &ams);
   bloub.begin(gfx, canvas);
   settings.begin(gfx, canvas); // 放在 initDisplay 之后：它会把 NVS 里的亮度写回面板
+  nav.begin(gfx, canvas, &mapData, &gps); // 只绑定，不碰 SD / 串口（进页才开）
   initTouch();
   initPmu();
   battery.begin();   // 跟在 initPmu 后面：同样走 Wire，且要在主页第一帧之前采样
