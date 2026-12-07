@@ -41,6 +41,17 @@
 #define BOOT_BTN 0
 
 // ---- SD 卡（1-bit SDMMC，挂载期间勿复用 GPIO1/2/3）----
+// 注意先后顺序：core 2.0.17 的 SD_MMCFS 只认 setPins() 存下的值，而 esp32s3 变体的
+// pins_arduino.h 里没有 BOARD_HAS_SDMMC（默认 -1）。所以必须
+//   SD_MMC.setPins(SDMMC_CLK, SDMMC_CMD, SDMMC_DATA);   // 顺序是 clk, cmd, d0
+//   SD_MMC.begin("/sdcard", true, false);              // 1-bit，绝不自动格式化
+// 少调 setPins 的报错是 "some SD pins are not set"，症状是「卡没问题但永远挂不上」。
 #define SDMMC_CLK 2
 #define SDMMC_CMD 1
 #define SDMMC_DATA 3
+
+// ---- 8P 扩展口（外接 GPS / 传感器）----
+// -G 版本的板载 LC76G 就接在 17/18（UART），和这里冲突；是 -G 版就别外接。
+#define GPS_RX 17    // 接模块 TXD，UART1 RX
+#define GPS_TX 18    // 接模块 RXD，只在需要下发配置时用
+#define GPS_PWR 16   // ON/OFF，**低有效关断**：进导航页拉高，退出拉低
