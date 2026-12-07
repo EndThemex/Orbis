@@ -80,7 +80,10 @@ def main():
     if data.get("code") != "Ok" or not data.get("routes"):
         raise RuntimeError("OSRM 没返回路线: %s" % data.get("code"))
     route = data["routes"][0]
-    steps = route["legs"][0]["steps"]
+    # 多途经点会有多条 leg：steps 要拼全，只取 legs[0] 会丢后半段的转向
+    steps = []
+    for leg in route["legs"]:
+        steps.extend(leg["steps"])
 
     coords = route["geometry"]["coordinates"]
     pts = [(micro(lat), micro(lon)) for lon, lat in coords]
@@ -110,7 +113,7 @@ def main():
         "end": [114.3300, 30.6100],
         "distance_m": round(route["distance"], 1),
         "duration_s": round(route["duration"], 1),
-        "summary": route["legs"][0]["summary"],
+        "summary": " / ".join(leg.get("summary", "") for leg in route["legs"]),
         "point_count": len(pts),
         "points_microdeg": pts,
         "steps": step_info,
@@ -127,7 +130,7 @@ def main():
 
     print("路线: %.1f m / %.1f s / %d 个几何点 / %d 个转向" %
           (route["distance"], route["duration"], len(pts), len(steps)))
-    print("摘要:", route["legs"][0]["summary"])
+    print("摘要:", " / ".join(leg.get("summary", "") for leg in route["legs"]))
     for s in step_info[:6]:
         print("  %-6s %-10s %8.1f m  idx=%d" %
               (s["hint"], s["name"] or "-", s["distance_m"], s["point_index"]))
