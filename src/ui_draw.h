@@ -304,6 +304,17 @@ inline int drawCentered(const CjkSurface &s, const CjkFont &font, int yTop, uint
   return cjkDrawText(s, (s.w - w) / 2, yTop, font, color, text);
 }
 
+// 数字时钟图标（主页「时钟」功能）：圆角矩形屏框 + 中间一对冒号圆点，不画指针
+inline void drawDigitalClockIcon(const CjkSurface &s, int16_t cx, int16_t cy, float r,
+                                 uint16_t color)
+{
+  strokeRoundRectAA(s, (float)cx, (float)cy, r, r * 0.70f, r * 0.32f, 7.0f, color);
+  const int16_t dotR = (int16_t)(r * 0.115f + 0.5f);
+  const int16_t dotDY = (int16_t)(r * 0.27f);
+  fillCircleAA(s, cx, (int16_t)(cy - dotDY), dotR, color);
+  fillCircleAA(s, cx, (int16_t)(cy + dotDY), dotR, color);
+}
+
 // 简化的八分音符：符头 + 符干 + 旗（主页媒体图标 / 媒体页空状态共用）
 inline void drawNoteIcon(const CjkSurface &s, int16_t cx, int16_t cy, int16_t scale,
                          uint16_t color)

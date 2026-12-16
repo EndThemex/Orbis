@@ -112,6 +112,7 @@ static const int16_t BATT_BOX_H = BATT_BOX_Y1 - BATT_BOX_Y0 + 1;
 // 每页只显示一个，scale 按「墨迹高度 110 左右」配（纯黑底上没有圆底兜着，再大就显空）。
 enum TileIcon : uint8_t
 {
+  ICON_CLOCK,
   ICON_NOTE,
   ICON_BLOB,
   ICON_GEAR,
@@ -128,6 +129,7 @@ struct HomeTile
 
 static const HomeTile APPS[] =
 {
+  {APP_CLOCK, "时钟", "数字表盘", ICON_CLOCK, 50},
   {APP_MEDIA, "媒体", "播放控制", ICON_NOTE, 28},
   {APP_BLOUB, "Bloub", "眨眼小墨点", ICON_BLOB, 52},
   {APP_SETTINGS, "设置", "屏幕亮度", ICON_GEAR, 55},
@@ -139,6 +141,9 @@ static void drawTileIcon(const CjkSurface &s, const HomeTile &tile, int16_t cx, 
 {
   switch (tile.icon)
   {
+  case ICON_CLOCK:
+    ui::drawDigitalClockIcon(s, cx, cy, (float)tile.iconScale, COL_ACCENT);
+    break;
   case ICON_BLOB:
   {
     // 小墨点：浅色团块 + 两只竖瞳（用底色挖出来，和页面里「眼睛是洞」同一个意思）。

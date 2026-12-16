@@ -11,6 +11,7 @@
 //   FONT_TITLE 30px  标题
 //   FONT_BODY  22px  歌手 / 专辑 / 时间 / 状态
 //   FONT_NUM   52px  配对码数字（只含 0-9 和空格）
+//   FONT_CLOCK 140px 数字表盘主时间（只含 0-9、冒号、减号、空格）
 // 每个字形是「紧贴墨迹」的 2bpp 位图（4 级覆盖度，4 像素/字节，MSB 在左）
 // + 相对行顶的偏移。绘制时按覆盖度与画布已有颜色做 alpha 混合 —— 1-bit 阈值
 // 会把 FreeType 的灰阶边缘削掉，细笔画发虚；灰阶混合后笔画连续、边缘无台阶。
@@ -47,6 +48,7 @@ struct CjkSurface
 extern const CjkFont FONT_TITLE;
 extern const CjkFont FONT_BODY;
 extern const CjkFont FONT_NUM;
+extern const CjkFont FONT_CLOCK;
 
 // UTF-8 解码：返回当前码位并把 s 前移；非法字节按 1 字节跳过
 uint32_t cjkNextCodepoint(const char *&s);

@@ -13,6 +13,7 @@
 #include "battery.h"
 #include "bloub_face.h"
 #include "board_pins.h"
+#include "clock_face.h"
 #include "config.h"
 #include "home_face.h"
 #include "media_face.h"
@@ -20,6 +21,7 @@
 #include "settings_face.h"
 #include "shake_detect.h"
 #include "te_sync.h"
+#include "time_sync.h"
 
 // 显示
 static Arduino_DataBus *bus = nullptr;
@@ -32,6 +34,7 @@ static HomeFace home;
 static MediaFace media;
 static BloubFace bloub;
 static SettingsFace settings;
+static ClockFace clockFace;
 
 // 当前显示的功能页；APP_NONE 只用于「还没进过任何页面」的初始状态
 static AppId currentApp = APP_NONE;
@@ -139,6 +142,9 @@ static void invalidateActive()
 {
   switch (currentApp)
   {
+  case APP_CLOCK:
+    clockFace.invalidate();
+    break;
   case APP_MEDIA:
     media.invalidate();
     break;
@@ -159,6 +165,9 @@ static void tickActive()
 {
   switch (currentApp)
   {
+  case APP_CLOCK:
+    clockFace.tick();
+    break;
   case APP_MEDIA:
     media.tick();
     break;
@@ -419,6 +428,9 @@ static void pollTouch()
     bloub.onTouch(x[0], y[0]);
     Serial.printf("[TOUCH] down (%d,%d) pts=%u -> poke\n", x[0], y[0], points);
     break;
+  case APP_CLOCK:
+    // 表盘没有可点元素（返回主页靠 BOOT / 双击 PWR），触摸只负责亮屏（上面已处理）
+    break;
   case APP_SETTINGS:
   {
     const bool hit = settings.onTouch(x[0], y[0]);
@@ -625,6 +637,8 @@ void setup()
   initTouch();
   initPmu();
   battery.begin();   // 跟在 initPmu 后面：同样走 Wire，且要在主页第一帧之前采样
+  clockFace.begin(gfx, canvas, &battery);
+  timeSync::begin(); // 设时区 + 准备串口校时（未收到校时前表盘显示等待态）
   initBootButton();
   shake.begin();     // 挂在触摸后面：Wire 已由 initTouch 拉起，探测失败也只是禁用晃动翻页
 
@@ -646,6 +660,9 @@ void loop()
   if (currentApp == APP_MEDIA)
     ams.loop();
   battery.poll(); // 内部 2s 限流，主页的电量图标靠它刷新
+  // 串口校时：任何页面都能收；收到有效时间就写入系统时钟并通知表盘
+  if (timeSync::poll())
+    clockFace.setSynced(true);
   pollPowerKey();
   pollBootButton();
   pollTouch();

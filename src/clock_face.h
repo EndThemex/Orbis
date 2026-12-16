@@ -3,33 +3,57 @@
 #include <Arduino_GFX_Library.h>
 #include <time.h>
 
+#include "cjk_font.h"
+
+class Battery;
+
 // ============================================================
-// 圆屏表盘（整帧重绘版）
+// 数字时钟表盘（466×466 圆屏，方案 A）
 //
-//   begin(target, canvas)  target = 面板驱动；canvas = PSRAM 离屏画布（可空）
-//   tick(now)              每秒重画一帧：底色 → 外圈 → 秒环 → 刻度 → 数字
-//                          → 日期 → 指针 → 轴心 → flush
+//   begin(panel, canvas, bat)  拿面板 / 离屏画布 / 电池数据
+//   setSynced(true)            串口校时成功：开始显示时间、秒环变青、隐藏等待提示
+//   tick()                     主循环里随便调：秒环按 ~30fps 局部刷新，
+//                              分钟 / 日期 / 电量变化时才重绘对应区域
+//   invalidate()               下一帧强制整屏重绘（切页 / 唤醒 / 方向切换）
 //
-// 为什么整帧重绘：擦除式增量绘制要求指针短于所有静态元素（否则会擦掉刻度/数字），
-// 那样指针只能做到半径的 40%，实机上显得“缩在中间”。改成画布后指针可以压到
-// 刻度和数字上（真实手表就是这么长的），代价是每秒一次 466x466x2 = 434KB 的推送。
+// 布局（圆心 233,233）：
+//   外圈细线    r = 231
+//   秒进度环    r 219~226，从 12 点顺时针，按毫秒连续推进（不是 1 秒一跳）
+//   顶部电量    y = 86
+//   主时间      HH:MM，140px 点阵，墨迹中心 y = 205，冒号青色常亮
+//   日期        「12月16日 周三」，墨迹中心 y = 340
+//   校时状态    只在未校时显示琥珀色「等待串口校时」（墨迹中心 y = 392）；
+//               校时成功后整行隐藏，不显示「已校时」
+//
+// 未校时不显示假时间：主时间画成灰色的「--:--」，日期留空。
 // ============================================================
 class ClockFace
 {
 public:
-  void begin(Arduino_GFX *panel, Arduino_Canvas *canvas = nullptr);
-  void setSynced(bool synced);      // 已校时=青，未校时=琥珀
-  bool tick(const struct tm &now);  // 每秒调用；返回 true 表示这一帧真的画了
+  void begin(Arduino_GFX *panel, Arduino_Canvas *canvas, Battery *bat);
+  void setSynced(bool synced);
+  bool synced() const { return _synced; }
+  void invalidate() { _forceDraw = true; }
+  void tick();
 
 private:
-  void drawDial(const struct tm &now);
-  void drawProgress(int sec);
+  void render();
+  void drawBattery();
+  void drawTime(const struct tm &now);
   void drawDate(const struct tm &now);
-  void drawHands(float hourDeg, float minDeg, float secDeg);
+  void drawSyncHint();
+  void updateRing();
+  void updateTimeText();
 
-  Arduino_GFX *_panel = nullptr;     // 真实面板（推屏用）
-  Arduino_GFX *_gfx = nullptr;       // 实际绘制目标（画布或面板）
-  Arduino_Canvas *_canvas = nullptr; // 非空则每帧 flush 一次
-  bool _synced = true;
-  int _lastSec = -1;
+  Arduino_GFX *_panel = nullptr;
+  Arduino_Canvas *_canvas = nullptr;
+  CjkSurface _surf = {nullptr, 0, 0, nullptr};
+  Battery *_bat = nullptr;
+
+  bool _synced = false;
+  bool _forceDraw = true;
+  uint32_t _frameMs = 0;
+  uint32_t _batRev = 0xFFFFFFFFu;
+  float _ringDeg = 0.0f;
+  int8_t _lastHour = -1, _lastMin = -1, _lastWday = -1, _lastMday = -1;
 };

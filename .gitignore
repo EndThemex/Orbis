@@ -8,6 +8,8 @@
 .vscode/*.json
 files/
 
+docs/map/
+
 # ---- 本地敏感配置 ----
 include/secrets.h
 

@@ -33,6 +33,8 @@ EXTRA_SYMBOLS = "…—–·•♪♫→←↑↓●○■□★☆×÷°±©®�
 
 # 配对码只用数字和空格，单独出一套大字号，避免 5x7 内置字体放大 6 倍的方块锯齿
 NUM_CHARS = "0123456789 "
+# 数字表盘主时间：140px 大号数字 + 冒号 + 减号（未校时占位 "--:--"）
+CLOCK_CHARS = "0123456789:- "
 
 
 def build_charset():
@@ -183,18 +185,31 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out-dir", default="src")
     ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--only", default="", help="只生成指定字库（符号名或文件名），如 FONT_CLOCK")
     args = ap.parse_args()
 
-    chars = build_charset()
-    if args.limit:
-        chars = set(sorted(chars)[:args.limit])
-
+    # 全字库只有 CJK 那几套需要，数字字库用固定小字符集 —— 只生成数字字库时
+    # 不必去构造 GB2312 / 假名全集，几毫秒就完事
     jobs = [
-        ("FONT_TITLE", "font_title_30", 30, "font_title_30.cpp", chars),
-        ("FONT_BODY", "font_body_22", 22, "font_body_22.cpp", chars),
+        ("FONT_TITLE", "font_title_30", 30, "font_title_30.cpp", "full"),
+        ("FONT_BODY", "font_body_22", 22, "font_body_22.cpp", "full"),
         ("FONT_NUM", "font_num_52", 52, "font_num_52.cpp", set(NUM_CHARS)),
+        ("FONT_CLOCK", "font_clock_140", 140, "font_clock_140.cpp", set(CLOCK_CHARS)),
     ]
+    if args.only:
+        jobs = [j for j in jobs if args.only in (j[0], j[1])]
+        if not jobs:
+            raise SystemExit(f"没有匹配的字库: {args.only}")
+
+    chars = None
+    if any(j[4] == "full" for j in jobs):
+        chars = build_charset()
+        if args.limit:
+            chars = set(sorted(chars)[:args.limit])
+
     for symbol, name, size, filename, charset in jobs:
+        if charset == "full":
+            charset = chars
         count, nbytes = emit(symbol, name, size, charset, os.path.join(args.out_dir, filename))
         print(f"{filename}: {count} 字形, {nbytes / 1024:.0f} KB 位图")
 
