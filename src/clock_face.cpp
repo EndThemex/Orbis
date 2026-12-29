@@ -296,10 +296,11 @@ void ClockFace::drawDate(const struct tm &now)
   drawCenteredInk(_surf, FONT_TITLE, DATE_INK_Y, COL_DIM, buf);
 }
 
-// 只在未校时出现：琥珀色圆点 + 「等待串口校时」。校时成功后不再显示任何状态文字
+// 只在未校时出现：琥珀色圆点 + 「等待校时」。校时成功后不再显示任何状态文字
+// 不写死「串口」或「网络」：校时来源可以是 USB 串口、USB 网卡 NTP 或 RTC 恢复
 void ClockFace::drawSyncHint()
 {
-  const char *label = "等待串口校时";
+  const char *label = "等待校时";
   const int w = cjkTextWidth(FONT_BODY, label);
   const int x = (SCREEN_W - w) / 2;
   int16_t top, bot;
@@ -478,7 +479,7 @@ void ClockFace::updateRing()
 
   if (delta > RING_REDRAW_DEG)
   {
-    // 时间被大幅校正（串口重新对时）这类大跳变，整屏重绘更省更稳
+    // 时间被大幅校正（重新对时）这类大跳变，整屏重绘更省更稳
     _forceDraw = true;
     return;
   }

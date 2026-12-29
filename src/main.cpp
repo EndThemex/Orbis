@@ -617,6 +617,11 @@ static void lightSleepTick()
 
   pollPowerKey(); // 双击亮屏在这里结算
   battery.poll(); // 2s 限流，醒来顺手刷新电量
+
+  // USB 插拔状态最多滞后 2s；这个窗口里若收到校时命令，不能因为走了
+  // light sleep 分支就漏掉
+  if (timeSync::poll())
+    clockFace.setSynced(true);
 }
 
 void setup()
@@ -638,7 +643,9 @@ void setup()
   initPmu();
   battery.begin();   // 跟在 initPmu 后面：同样走 Wire，且要在主页第一帧之前采样
   clockFace.begin(gfx, canvas, &battery);
-  timeSync::begin(); // 设时区 + 准备串口校时（未收到校时前表盘显示等待态）
+  timeSync::begin(); // 设时区 + 从 PCF85063 恢复时间 + 准备串口校时
+  // 表盘 begin() 在前，这里把 RTC 恢复结果同步给它，免得明明有正确时间还显示等待态
+  clockFace.setSynced(timeSync::synced());
   initBootButton();
   shake.begin();     // 挂在触摸后面：Wire 已由 initTouch 拉起，探测失败也只是禁用晃动翻页
 
