@@ -36,6 +36,20 @@ inline uint8_t coverage(float d)
   return (uint8_t)((d + 0.5f) * 16.0f + 0.5f);
 }
 
+// 两个 RGB565 颜色按 1/16 覆盖率混合（cov = 0 取 dst，16 取 src），
+// 与 cjkBlendPixel 内部算法一致，供需要预混颜色 / 直接合成像素的场合使用
+inline uint16_t mix565(uint16_t dst, uint16_t src, uint8_t cov)
+{
+  if (cov >= 16)
+    return src;
+  if (cov == 0)
+    return dst;
+  const uint32_t inv = 16u - cov;
+  const uint32_t rb = ((uint32_t)(src & 0xF81F) * cov + (uint32_t)(dst & 0xF81F) * inv) >> 4;
+  const uint32_t g = ((uint32_t)(src & 0x07E0) * cov + (uint32_t)(dst & 0x07E0) * inv) >> 4;
+  return (uint16_t)((rb & 0xF81F) | (g & 0x07E0));
+}
+
 // 直接写 framebuffer 的实心矩形（不做混合，用于铺底色 / 图标里的横条）
 inline void fillRect(const CjkSurface &s, int16_t x, int16_t y, int16_t w, int16_t h,
                      uint16_t color)
@@ -216,6 +230,179 @@ inline void strokeCircleAA(const CjkSurface &s, int16_t cx, int16_t cy, float r,
         continue;
       const float dist = sqrtf(d2);
       cjkBlendPixel(s, x, y, color, coverage(fminf(ro - dist, dist - ri)));
+    }
+  }
+}
+
+// 浮点半径实心圆（亚像素定位，指针轴心 / 小圆点用；整数版见 fillCircleAA）
+inline void fillDiscAA(const CjkSurface &s, float cx, float cy, float r, uint16_t color)
+{
+  if (r <= 0.0f)
+    return;
+  int16_t xa = (int16_t)floorf(cx - r - 1.0f), xb = (int16_t)ceilf(cx + r + 1.0f);
+  int16_t ya = (int16_t)floorf(cy - r - 1.0f), yb = (int16_t)ceilf(cy + r + 1.0f);
+  xa = imax(xa, 0);
+  ya = imax(ya, 0);
+  xb = imin(xb, (int16_t)(s.w - 1));
+  yb = imin(yb, (int16_t)(s.h - 1));
+  const float edge = r + 0.5f;
+  const float edge2 = edge * edge;
+  for (int16_t y = ya; y <= yb; y++)
+  {
+    const float dy = y + 0.5f - cy;
+    for (int16_t x = xa; x <= xb; x++)
+    {
+      const float dx = x + 0.5f - cx;
+      const float d2 = dx * dx + dy * dy;
+      if (d2 > edge2)
+        continue;
+      cjkBlendPixel(s, x, y, color, coverage(r - sqrtf(d2)));
+    }
+  }
+}
+
+// 任意方向圆头粗线段（胶囊形）：时钟指针 / 刻度 / 分隔线。
+// (x0,y0)-(x1,y1) 是线段两端，width 是线宽（两端各多出 width/2 的圆头，与 SVG round cap 一致）
+inline void strokeLineAA(const CjkSurface &s, float x0, float y0, float x1, float y1,
+                         float width, uint16_t color)
+{
+  if (width <= 0.0f)
+    return;
+  const float half = width * 0.5f;
+  const float pad = half + 1.0f;
+  int16_t xa = (int16_t)floorf(fminf(x0, x1) - pad);
+  int16_t xb = (int16_t)ceilf(fmaxf(x0, x1) + pad);
+  int16_t ya = (int16_t)floorf(fminf(y0, y1) - pad);
+  int16_t yb = (int16_t)ceilf(fmaxf(y0, y1) + pad);
+  xa = imax(xa, 0);
+  ya = imax(ya, 0);
+  xb = imin(xb, (int16_t)(s.w - 1));
+  yb = imin(yb, (int16_t)(s.h - 1));
+  const float dx = x1 - x0, dy = y1 - y0;
+  const float len2 = dx * dx + dy * dy;
+  for (int16_t y = ya; y <= yb; y++)
+  {
+    const float py = y + 0.5f - y0;
+    for (int16_t x = xa; x <= xb; x++)
+    {
+      const float px = x + 0.5f - x0;
+      float t = (len2 > 0.0f) ? (px * dx + py * dy) / len2 : 0.0f;
+      if (t < 0.0f)
+        t = 0.0f;
+      else if (t > 1.0f)
+        t = 1.0f;
+      const float ex = px - t * dx;
+      const float ey = py - t * dy;
+      const float d = half - sqrtf(ex * ex + ey * ey);
+      if (d <= -0.5f)
+        continue;
+      cjkBlendPixel(s, x, y, color, coverage(d));
+    }
+  }
+}
+
+// 圆弧扇带：圆心 (cx,cy)、中线半径 rMid、线宽 width，从 startDeg 顺时针走 sweepDeg。
+// 角度约定与表盘一致：0° 在 12 点，顺时针为正。两端是平头（不做圆头）。
+// 包围盒按扇带的两端 + 落在区间内的四向极值收紧：终端 / 星轨那种 100 多段
+// 短虚线的圆环，如果每段都扫整圆 bbox（432² 像素）会慢到不可用。
+inline void strokeArcAA(const CjkSurface &s, float cx, float cy, float rMid, float width,
+                        float startDeg, float sweepDeg, uint16_t color)
+{
+  if (width <= 0.0f || sweepDeg <= 0.0f)
+    return;
+  if (sweepDeg > 360.0f)
+    sweepDeg = 360.0f;
+  const float half = width * 0.5f;
+  const float ro = rMid + half, ri = rMid - half;
+  const bool full = sweepDeg >= 359.999f;
+  float st = fmodf(startDeg, 360.0f);
+  if (st < 0.0f)
+    st += 360.0f;
+  const float rad2deg = 57.2957795f;
+  const float deg2rad = 0.0174532925f;
+
+  float xmin, xmax, ymin, ymax;
+  if (full)
+  {
+    xmin = cx - ro;
+    xmax = cx + ro;
+    ymin = cy - ro;
+    ymax = cy + ro;
+  }
+  else
+  {
+    xmin = 1e9f;
+    xmax = -1e9f;
+    ymin = 1e9f;
+    ymax = -1e9f;
+    const float en = st + sweepDeg;
+    const float ends[2] = {st, en};
+    for (int e = 0; e < 2; e++)
+    {
+      const float rad = ends[e] * deg2rad;
+      const float sn = sinf(rad), cs = cosf(rad);
+      for (int k = 0; k < 2; k++)
+      {
+        const float r = (k == 0) ? ro : ri;
+        const float px = cx + sn * r, py = cy - cs * r;
+        if (px < xmin)
+          xmin = px;
+        if (px > xmax)
+          xmax = px;
+        if (py < ymin)
+          ymin = py;
+        if (py > ymax)
+          ymax = py;
+      }
+    }
+    for (int q = 0; q <= 8; q++)
+    {
+      const float a = (float)q * 90.0f;
+      if (a < st || a > en)
+        continue;
+      const float rad = a * deg2rad;
+      const float px = cx + sinf(rad) * ro, py = cy - cosf(rad) * ro;
+      if (px < xmin)
+        xmin = px;
+      if (px > xmax)
+        xmax = px;
+      if (py < ymin)
+        ymin = py;
+      if (py > ymax)
+        ymax = py;
+    }
+  }
+
+  int16_t xa = imax((int16_t)floorf(xmin - 1.5f), 0);
+  int16_t xb = imin((int16_t)ceilf(xmax + 1.5f), (int16_t)(s.w - 1));
+  int16_t ya = imax((int16_t)floorf(ymin - 1.5f), 0);
+  int16_t yb = imin((int16_t)ceilf(ymax + 1.5f), (int16_t)(s.h - 1));
+
+  for (int16_t y = ya; y <= yb; y++)
+  {
+    const float dy = y + 0.5f - cy;
+    for (int16_t x = xa; x <= xb; x++)
+    {
+      const float dx = x + 0.5f - cx;
+      const float dist = sqrtf(dx * dx + dy * dy);
+      if (dist > ro + 0.5f || dist < ri - 0.5f)
+        continue;
+      float d = fminf(ro - dist, dist - ri);
+      if (!full && dist > 0.001f)
+      {
+        float ang = atan2f(dx, -dy) * rad2deg;
+        if (ang < 0.0f)
+          ang += 360.0f;
+        float delta = ang - st;
+        if (delta < 0.0f)
+          delta += 360.0f;
+        const float dAng = fminf(delta, sweepDeg - delta) * deg2rad * dist;
+        if (dAng < d)
+          d = dAng;
+      }
+      if (d <= -0.5f)
+        continue;
+      cjkBlendPixel(s, x, y, color, coverage(d));
     }
   }
 }

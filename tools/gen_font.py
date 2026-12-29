@@ -35,6 +35,19 @@ EXTRA_SYMBOLS = "…—–·•♪♫→←↑↓●○■□★☆×÷°±©®�
 NUM_CHARS = "0123456789 "
 # 数字表盘主时间：140px 大号数字 + 冒号 + 减号（未校时占位 "--:--"）
 CLOCK_CHARS = "0123456789:- "
+# 多风格表盘用的小字库（各自指定字体）：
+#   衬线数字：和纸留白 / 星轨天体主时间
+#   等宽拉丁：绿磷终端 / 各风格的小标签（含中点 ·）
+#   粗体数字：霓虹数字主时间
+SERIF_CHARS = CLOCK_CHARS
+MONO_CHARS = "".join(chr(c) for c in range(0x20, 0x7F)) + "·"
+NEON_CHARS = CLOCK_CHARS
+
+FORCED_FONTS = {
+    "FONT_SERIF": (r"C:\Windows\Fonts\georgia.ttf", 0),
+    "FONT_MONO": (r"C:\Windows\Fonts\consola.ttf", 0),
+    "FONT_NEON": (r"C:\Windows\Fonts\segoeuib.ttf", 0),
+}
 
 
 def build_charset():
@@ -98,18 +111,21 @@ def quantize(crop):
     return packed.tobytes()
 
 
-def render_glyph(ch, size, cache):
+def render_glyph(ch, size, cache, forced=None):
     """返回 (w, h, xoff, yoff, adv, bytes) —— 以行顶为原点。"""
     cp = ord(ch)
     if cp in cache:
         return cache[cp]
 
     path, index = None, 0
-    # 逐字选择字体：优先雅黑，缺字再退到日文字体
-    for p, i, cmap in CMAPS:
-        if cp in cmap:
-            path, index = p, i
-            break
+    if forced is not None:
+        path, index = forced
+    else:
+        # 逐字选择字体：优先雅黑，缺字再退到日文字体
+        for p, i, cmap in CMAPS:
+            if cp in cmap:
+                path, index = p, i
+                break
 
     if path is None:
         cache[cp] = None
@@ -138,15 +154,18 @@ def render_glyph(ch, size, cache):
     return result
 
 
-def emit(font_symbol, name, size, chars, out_path):
-    metric_path, metric_index = (CMAPS[0][0], CMAPS[0][1]) if CMAPS else ("", 0)
+def emit(font_symbol, name, size, chars, out_path, forced=None):
+    if forced is not None:
+        metric_path, metric_index = forced
+    else:
+        metric_path, metric_index = (CMAPS[0][0], CMAPS[0][1]) if CMAPS else ("", 0)
     ascent, descent = ImageFont.truetype(metric_path, size, index=metric_index).getmetrics()
     glyphs = []
     blob = bytearray()
     cache = {}
 
     for ch in sorted(chars):
-        g = render_glyph(ch, size, cache)
+        g = render_glyph(ch, size, cache, forced)
         if g is None:
             continue
         w, h, xoff, yoff, adv, data = g
@@ -191,10 +210,16 @@ def main():
     # 全字库只有 CJK 那几套需要，数字字库用固定小字符集 —— 只生成数字字库时
     # 不必去构造 GB2312 / 假名全集，几毫秒就完事
     jobs = [
-        ("FONT_TITLE", "font_title_30", 30, "font_title_30.cpp", "full"),
-        ("FONT_BODY", "font_body_22", 22, "font_body_22.cpp", "full"),
-        ("FONT_NUM", "font_num_52", 52, "font_num_52.cpp", set(NUM_CHARS)),
-        ("FONT_CLOCK", "font_clock_140", 140, "font_clock_140.cpp", set(CLOCK_CHARS)),
+        ("FONT_TITLE", "font_title_30", 30, "font_title_30.cpp", "full", None),
+        ("FONT_BODY", "font_body_22", 22, "font_body_22.cpp", "full", None),
+        ("FONT_NUM", "font_num_52", 52, "font_num_52.cpp", set(NUM_CHARS), None),
+        ("FONT_CLOCK", "font_clock_140", 140, "font_clock_140.cpp", set(CLOCK_CHARS), None),
+        ("FONT_SERIF", "font_serif_128", 128, "font_serif_128.cpp", set(SERIF_CHARS),
+         FORCED_FONTS["FONT_SERIF"]),
+        ("FONT_MONO", "font_mono_18", 18, "font_mono_18.cpp", set(MONO_CHARS),
+         FORCED_FONTS["FONT_MONO"]),
+        ("FONT_NEON", "font_neon_124", 124, "font_neon_124.cpp", set(NEON_CHARS),
+         FORCED_FONTS["FONT_NEON"]),
     ]
     if args.only:
         jobs = [j for j in jobs if args.only in (j[0], j[1])]
@@ -207,10 +232,11 @@ def main():
         if args.limit:
             chars = set(sorted(chars)[:args.limit])
 
-    for symbol, name, size, filename, charset in jobs:
+    for symbol, name, size, filename, charset, forced in jobs:
         if charset == "full":
             charset = chars
-        count, nbytes = emit(symbol, name, size, charset, os.path.join(args.out_dir, filename))
+        count, nbytes = emit(symbol, name, size, charset, os.path.join(args.out_dir, filename),
+                             forced)
         print(f"{filename}: {count} 字形, {nbytes / 1024:.0f} KB 位图")
 
 

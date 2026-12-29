@@ -1,70 +1,142 @@
 #include "clock_face.h"
 
 #include <Arduino.h>
+#include <Preferences.h>
+#include <esp_heap_caps.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/time.h>
 #include <time.h>
 
-#include "battery.h"
-#include "board_pins.h"   // SCREEN_W / SCREEN_H
-#include "cjk_font.h"
+#include "board_pins.h"
 #include "screen.h"
 #include "ui_draw.h"
 
-// ---------------- 几何（圆心 233,233）----------------
-static const int16_t CX = SCREEN_W / 2;   // 233
-static const int16_t CY = SCREEN_H / 2;   // 233
+// ============================================================
+// 多风格时钟表盘：6 种风格见 clock_face.h 顶部说明
+// 所有绘制都只依赖 CjkSurface（canvas 帧缓冲或面板回退），
+// 因此切换动画可以把新风格先画进临时帧缓冲再横向拼接。
+// ============================================================
 
-static const int16_t RIM_R      = 231;    // 最外细圈
-static const int16_t RING_R_OUT = 226;    // 秒进度环外径
-static const int16_t RING_R_IN  = 219;    // 秒进度环内径
-
-static const int16_t BATT_CY     = 86;    // 顶部电量组中心
-static const int16_t TIME_INK_Y  = 205;   // 主时间墨迹中心
-static const int16_t DATE_INK_Y  = 340;   // 日期墨迹中心
-static const int16_t STATUS_INK_Y = 392;  // 未校时提示墨迹中心
-
-// 局部刷新脏区（四边均为偶数：CO5300 窗口只认偶数像素格，见 screen::push）
-static const int16_t TIME_BOX_X0 = 40;
-static const int16_t TIME_BOX_Y0 = 140;
-static const int16_t TIME_BOX_W  = 388;
-static const int16_t TIME_BOX_H  = 128;
-
-static const int16_t DATE_BOX_X0 = 96;
-static const int16_t DATE_BOX_Y0 = 316;
-static const int16_t DATE_BOX_W  = 276;
-static const int16_t DATE_BOX_H  = 48;
-
-// 刷新节奏：秒环与媒体页进度环同款 —— 30fps 增量刷新，弧尖亚像素过渡
-static const uint32_t FRAME_MS = 33;
+static const int16_t CX = SCREEN_W / 2; // 233
+static const int16_t CY = SCREEN_H / 2; // 233
 static const float DEG2RAD_F = 0.0174532925f;
-static const float RING_TIP_MARGIN_DEG = 1.0f;  // 弧尖两侧多补的角度（约 4px）
-static const float RING_REDRAW_DEG = 6.0f;      // 单帧跳变超过这个角度就整屏重绘
+static const uint32_t RING_FRAME_MS = 33; // 霓虹秒环 30fps
+
+static const char *NVS_NAMESPACE = "orbis";
+static const char *NVS_KEY_STYLE = "clkui";
+
+// 滑屏关键帧：easeOutQuad 的 5 等分采样，和主页翻页同一套节奏
+static const float SLIDE_POS[] = {0.36f, 0.64f, 0.84f, 0.96f, 1.0f};
+static const int16_t SLIDE_STEPS = (int16_t)(sizeof(SLIDE_POS) / sizeof(SLIDE_POS[0]));
+
+static const char *WDAY_CN_FULL[] = {"星期日", "星期一", "星期二", "星期三",
+                                     "星期四", "星期五", "星期六"};
+static const char *WDAY_EN[] = {"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"};
+static const char *MON_EN[] = {"JAN", "FEB", "MAR", "APR", "MAY", "JUN",
+                               "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"};
+
+static int wdayIdx(int w)
+{
+  w %= 7;
+  return w < 0 ? w + 7 : w;
+}
 
 // ---------------- 配色 ----------------
-static const uint16_t COL_BG        = UI_RGB565(0, 0, 0);
-static const uint16_t COL_RIM       = UI_RGB565(48, 56, 74);
-static const uint16_t COL_RING_BASE = UI_RGB565(20, 24, 34);
-static const uint16_t COL_ACCENT    = UI_RGB565(0, 214, 255);
-static const uint16_t COL_WARN      = UI_RGB565(255, 176, 32);
-static const uint16_t COL_TEXT      = UI_RGB565(232, 238, 248);
-static const uint16_t COL_DIM       = UI_RGB565(176, 188, 208);
+
+// 通用
+static const uint16_t COL_WARN = UI_RGB565(255, 176, 32);
+
+// 0 极简指针
+static const uint16_t M_BG = UI_RGB565(10, 12, 16);
+static const uint16_t M_RIM = UI_RGB565(35, 40, 51);
+static const uint16_t M_TEXT = UI_RGB565(232, 238, 248);
+static const uint16_t M_TICK = UI_RGB565(58, 67, 86);
+static const uint16_t M_DIM = UI_RGB565(176, 188, 208);
+static const uint16_t M_ACCENT = UI_RGB565(255, 122, 61);
+static const uint16_t M_BRAND = UI_RGB565(104, 116, 136);
+
+// 1 霓虹数字
+static const uint16_t N_BG = UI_RGB565(5, 4, 15);
+static const uint16_t N_GRID = UI_RGB565(36, 28, 92);
+static const uint16_t N_RING_BASE = UI_RGB565(27, 36, 68);
+static const uint16_t N_CYAN = UI_RGB565(0, 229, 255);
+static const uint16_t N_PURPLE = UI_RGB565(138, 107, 255);
+static const uint16_t N_MAGENTA = UI_RGB565(255, 43, 214);
+static const uint16_t N_TOP = UI_RGB565(143, 159, 224);
+static const uint16_t N_BOTTOM = UI_RGB565(169, 180, 232);
+
+// 2 琥珀仪表
+static const uint16_t K_BG = UI_RGB565(12, 12, 10);
+static const uint16_t K_BEZEL = UI_RGB565(46, 46, 38);
+static const uint16_t K_HAIR = UI_RGB565(67, 67, 47);
+static const uint16_t K_TRACK = UI_RGB565(38, 38, 31);
+static const uint16_t K_AMBER = UI_RGB565(255, 176, 32);
+static const uint16_t K_TICKMIN = UI_RGB565(107, 106, 82);
+static const uint16_t K_NUM = UI_RGB565(226, 199, 147);
+static const uint16_t K_HAND = UI_RGB565(233, 228, 212);
+static const uint16_t K_WIN_BG = UI_RGB565(8, 9, 10);
+static const uint16_t K_WIN_LINE = UI_RGB565(58, 58, 44);
+static const uint16_t K_LABEL = UI_RGB565(138, 134, 114);
+static const uint16_t K_HUB_BG = UI_RGB565(28, 28, 23);
+
+// 3 和纸留白
+static const uint16_t Z_PAPER = UI_RGB565(242, 237, 224);
+static const uint16_t Z_INK = UI_RGB565(28, 27, 23);
+static const uint16_t Z_RIM = UI_RGB565(169, 165, 154);
+static const uint16_t Z_MARK = UI_RGB565(108, 104, 93);
+static const uint16_t Z_MARK_MIN = UI_RGB565(181, 176, 162);
+static const uint16_t Z_TOP = UI_RGB565(122, 114, 99);
+static const uint16_t Z_SUB = UI_RGB565(69, 64, 54);
+static const uint16_t Z_SIDE = UI_RGB565(154, 145, 126);
+static const uint16_t Z_RED = UI_RGB565(191, 59, 37);
+static const uint16_t Z_SEAL_TXT = UI_RGB565(245, 239, 227);
+static const uint16_t Z_RULE = UI_RGB565(179, 173, 160);
+
+// 4 绿磷终端
+static const uint16_t T_BG = UI_RGB565(4, 17, 10);
+static const uint16_t T_GREEN = UI_RGB565(57, 255, 136);
+static const uint16_t T_DIM = UI_RGB565(47, 155, 98);
+static const uint16_t T_GHOST = UI_RGB565(14, 51, 32);
+static const uint16_t T_GLOW = UI_RGB565(15, 64, 38);
+static const uint16_t T_RIM = UI_RGB565(31, 107, 69);
+
+// 5 星轨天体
+static const uint16_t C_BG = UI_RGB565(7, 16, 33);
+static const uint16_t C_ORBIT = UI_RGB565(28, 47, 82);
+static const uint16_t C_RING_BASE = UI_RGB565(27, 44, 74);
+static const uint16_t C_GOLD = UI_RGB565(255, 226, 166);
+static const uint16_t C_GOLD_DIM = UI_RGB565(255, 210, 122);
+static const uint16_t C_MOON = UI_RGB565(242, 234, 214);
+static const uint16_t C_TEXT = UI_RGB565(242, 234, 214);
+static const uint16_t C_LABEL = UI_RGB565(127, 147, 184);
+static const uint16_t C_DATE = UI_RGB565(169, 184, 212);
+static const uint16_t C_MOON_RING = UI_RGB565(43, 63, 102);
+static const uint16_t C_STAR = UI_RGB565(223, 232, 255);
 
 // ---------------- 小工具 ----------------
 
-// 文字墨迹范围（相对 yTop = 0）：top 是最高点、bot 是最低点。
-// 按墨迹而不是行框居中，和主页 / 媒体的对齐口径一致。
+static void readNow(ClockNow &n)
+{
+  struct timeval tv;
+  gettimeofday(&tv, nullptr);
+  n.sec = tv.tv_sec;
+  n.usec = (int32_t)tv.tv_usec;
+  localtime_r(&tv.tv_sec, &n.tm);
+}
+
+// 文字墨迹范围（top 最高点、bot 最低点，相对行顶）
 static void inkBounds(const CjkFont &font, const char *utf8, int16_t &top, int16_t &bot)
 {
   bool first = true;
   top = 0;
   bot = 0;
-  while (*utf8)
+  const char *p = utf8;
+  while (*p)
   {
-    const CjkGlyph *g = cjkFind(font, cjkNextCodepoint(utf8));
-    if (!g || !g->w)
+    const CjkGlyph *g = cjkFind(font, cjkNextCodepoint(p));
+    if (!g || !g->w || !g->h)
       continue;
     const int16_t t = g->yoff;
     const int16_t b = (int16_t)(g->yoff + g->h);
@@ -84,7 +156,7 @@ static void inkBounds(const CjkFont &font, const char *utf8, int16_t &top, int16
   }
 }
 
-// 横向居中 + 墨迹中心对齐 inkY
+// 横向居中 + 按墨迹中心对齐 inkY
 static void drawCenteredInk(const CjkSurface &s, const CjkFont &font, int16_t inkY,
                             uint16_t color, const char *utf8)
 {
@@ -94,74 +166,305 @@ static void drawCenteredInk(const CjkSurface &s, const CjkFont &font, int16_t in
   cjkDrawText(s, (s.w - w) / 2, (int16_t)(inkY - (top + bot) / 2), font, color, utf8);
 }
 
-// 当前时间（本地时区由 timeSync::begin() 里的 TZ 决定）
-static void readLocal(struct tm &tm, int32_t &usec)
+// 指定水平中心 cx 的墨迹居中绘制
+static void drawCenteredInkAt(const CjkSurface &s, const CjkFont &font, int16_t cx, int16_t inkY,
+                              uint16_t color, const char *utf8)
 {
-  struct timeval tv;
-  gettimeofday(&tv, nullptr);
-  localtime_r(&tv.tv_sec, &tm);
-  usec = (int32_t)tv.tv_usec;
+  const int w = cjkTextWidth(font, utf8);
+  int16_t top, bot;
+  inkBounds(font, utf8, top, bot);
+  cjkDrawText(s, (int16_t)(cx - w / 2), (int16_t)(inkY - (top + bot) / 2), font, color, utf8);
 }
 
-// ---------------- 秒进度环（与媒体页同一套画法）----------------
-
-// 圆环扇区的一段（同一行只跑环带内的像素，避免整圆 bbox 全扫）
-static void ringSpanC(const CjkSurface &s, int16_t y, float dy, int16_t xFrom, int16_t xTo,
-                      float deg, uint16_t arcColor)
+// 数字专用：按「0-9 整体墨迹」定垂直中心，避免不同数字上下跳动（衬线体尤其明显）
+static void drawCenteredInkDigits(const CjkSurface &s, const CjkFont &font, int16_t cx,
+                                  int16_t inkY, uint16_t color, const char *utf8)
 {
-  for (int16_t x = xFrom; x <= xTo; x++)
+  int16_t top, bot;
+  inkBounds(font, "0123456789", top, bot);
+  const int w = cjkTextWidth(font, utf8);
+  cjkDrawText(s, (int16_t)(cx - w / 2), (int16_t)(inkY - (top + bot) / 2), font, color, utf8);
+}
+
+// 带字距的居中拉丁标签（大写字母 / 数字 / 终端文字）
+static void drawTracked(const CjkSurface &s, const CjkFont &font, int16_t centerX, int16_t inkY,
+                        uint16_t color, const char *utf8, int16_t tracking)
+{
+  int total = 0, count = 0;
+  int16_t top = 0, bot = 0;
+  bool first = true;
+  const char *p = utf8;
+  while (*p)
   {
-    const float dx = x + 0.5f - CX;
-    const float dist = sqrtf(dx * dx + dy * dy);
-    const uint8_t rc = ui::coverage(fminf(RING_R_OUT - dist, dist - RING_R_IN));
-    if (rc == 0)
+    const CjkGlyph *g = cjkFind(font, cjkNextCodepoint(p));
+    if (!g)
       continue;
-
-    // 先铺底环，再把弧尖之前的部分叠成强调色
-    cjkBlendPixel(s, x, y, COL_RING_BASE, rc);
-    if (deg <= 0.0f)
+    total += g->adv;
+    count++;
+    if (g->w && g->h)
+    {
+      const int16_t t = g->yoff;
+      const int16_t b = (int16_t)(g->yoff + g->h);
+      if (first)
+      {
+        top = t;
+        bot = b;
+        first = false;
+      }
+      else
+      {
+        if (t < top)
+          top = t;
+        if (b > bot)
+          bot = b;
+      }
+    }
+  }
+  if (!count)
+    return;
+  total += (count - 1) * tracking;
+  int pen = (int)centerX - total / 2;
+  const int yTop = (int)inkY - (top + bot) / 2;
+  p = utf8;
+  while (*p)
+  {
+    const CjkGlyph *g = cjkFind(font, cjkNextCodepoint(p));
+    if (!g)
       continue;
-
-    // 角度自 12 点起顺时针；用弧长（像素）做覆盖率，弧尖走动才是亚像素平滑的
-    float ang = atan2f(dx, -dy) * RAD_TO_DEG;
-    if (ang < 0.0f)
-      ang += 360.0f;
-    const uint8_t ac = ui::coverage(dist * (deg - ang) * DEG2RAD_F);
-    if (ac == 0)
-      continue;
-    const uint8_t cov = (uint8_t)(((uint16_t)rc * ac + 8) >> 4);
-    if (cov)
-      cjkBlendPixel(s, x, y, arcColor, cov);
+    cjkDrawGlyph(s, font, g, pen, yTop, color);
+    pen += g->adv + tracking;
   }
 }
 
-// 环形扇区的包围盒：两端点（内外半径）+ 落在区间内的正方向极值，四周留 2px 给抗锯齿
-static void wedgeBBox(float a0, float a1, int16_t &bx0, int16_t &by0, int16_t &bx1, int16_t &by1)
+// 未校时：琥珀圆点 +「等待校时」
+static void drawSyncHint(const CjkSurface &s, int16_t inkY, uint16_t color)
 {
-  float xs[10], ys[10];
-  int n = 0;
-  const float radii[2] = {(float)RING_R_OUT, (float)RING_R_IN};
-  for (int k = 0; k < 2; k++)
-    for (int e = 0; e < 2; e++)
+  const char *label = "等待校时";
+  int16_t top, bot;
+  inkBounds(FONT_BODY, label, top, bot);
+  const int w = cjkTextWidth(FONT_BODY, label);
+  const int x = CX - w / 2;
+  cjkDrawText(s, x, (int16_t)(inkY - (top + bot) / 2), FONT_BODY, color, label);
+  ui::fillDiscAA(s, (float)(x - 13), (float)inkY, 4.0f, color);
+}
+
+// 画一根从圆心出发的指针：tail 向反方向延伸，tip 向前延伸
+static void drawHand(const CjkSurface &s, float angRad, float tail, float len, float width,
+                     uint16_t color)
+{
+  const float sn = sinf(angRad), cs = cosf(angRad);
+  ui::strokeLineAA(s, CX - sn * tail, CY + cs * tail, CX + sn * len, CY - cs * len, width,
+                   color);
+}
+
+// ============================================================
+// 风格 0：极简指针
+// ============================================================
+static void drawMinimal(const CjkSurface &s, const ClockNow &n, bool synced)
+{
+  ui::fillRect(s, 0, 0, s.w, s.h, M_BG);
+  ui::strokeCircleAA(s, CX, CY, 226.0f, 1.5f, M_RIM);
+
+  for (int i = 0; i < 60; i++)
+  {
+    const bool major = (i % 5 == 0);
+    const float a = (float)i * 6.0f * DEG2RAD_F;
+    const float sn = sinf(a), cs = cosf(a);
+    const float r1 = major ? 186.0f : 194.0f;
+    const float r2 = 204.0f;
+    ui::strokeLineAA(s, CX + sn * r1, CY - cs * r1, CX + sn * r2, CY - cs * r2,
+                     major ? 2.6f : 1.5f, major ? M_TEXT : M_TICK);
+  }
+  drawTracked(s, FONT_MONO, CX, 121, M_BRAND, "ORBIS", 5);
+
+  if (!synced)
+  {
+    drawSyncHint(s, 360, COL_WARN);
+    return;
+  }
+
+  const int h = n.tm.tm_hour % 12, m = n.tm.tm_min, sec = n.tm.tm_sec;
+  const float ah = ((float)h + (float)m / 60.0f + (float)sec / 3600.0f) * 30.0f * DEG2RAD_F;
+  const float am = ((float)m + (float)sec / 60.0f) * 6.0f * DEG2RAD_F;
+  const float as = (float)sec * 6.0f * DEG2RAD_F; // 整秒跳动：石英表节奏（1Hz 整屏重绘）
+
+  drawHand(s, ah, 12.0f, 96.0f, 7.0f, M_TEXT);
+  drawHand(s, am, 22.0f, 147.0f, 4.0f, M_TEXT);
+  drawHand(s, as, 39.0f, 161.0f, 1.8f, M_ACCENT);
+  ui::fillDiscAA(s, CX, CY, 7.0f, M_TEXT);
+  ui::fillDiscAA(s, CX, CY, 3.0f, M_ACCENT);
+
+  char buf[48];
+  snprintf(buf, sizeof(buf), "%d月%d日 %s", n.tm.tm_mon + 1, n.tm.tm_mday,
+           WDAY_CN_FULL[wdayIdx(n.tm.tm_wday)]);
+  drawCenteredInk(s, FONT_BODY, 360, M_DIM, buf);
+}
+
+// ============================================================
+// 风格 1：霓虹数字
+//
+// 秒环是唯一需要平滑走动的元素：布局时刻意把底部网格限制在半径 200 以内，
+// 图 210~222 的环带只属于「底色 + 底环 + 弧」，所以可以像旧表盘一样
+// 只重画弧尖附近的小块（paintNeonRingBox），30fps 局部推送。
+// ============================================================
+
+static void drawNeonDigits(const CjkSurface &s, const char *txt, uint16_t c0, uint16_t c1,
+                           bool glow)
+{
+  int16_t top, bot;
+  inkBounds(FONT_NEON, "0123456789", top, bot);
+  const int w = cjkTextWidth(FONT_NEON, txt);
+  const int x = CX - w / 2;
+  const int yTop = 232 - (top + bot) / 2;
+  if (glow)
+  {
+    // 四个方向偏移的暗紫副本 ≈ 辉光外晕
+    const uint16_t g = ui::dim565(N_PURPLE, 5);
+    cjkDrawText(s, x - 2, yTop, FONT_NEON, g, txt);
+    cjkDrawText(s, x + 2, yTop, FONT_NEON, g, txt);
+    cjkDrawText(s, x, yTop - 2, FONT_NEON, g, txt);
+    cjkDrawText(s, x, yTop + 2, FONT_NEON, g, txt);
+  }
+  cjkDrawTextGradient(s, x, yTop, FONT_NEON, c0, c1, txt);
+}
+
+static void drawNeon(const CjkSurface &s, const ClockNow &n, bool synced)
+{
+  ui::fillRect(s, 0, 0, s.w, s.h, N_BG);
+
+  // 底部透视网格：只画在半径 200 内（留出环带，局部刷新才安全）
+  for (int i = 0; i < 7; i++)
+  {
+    const float y = 354.0f + (float)i * (float)i * 2.4f;
+    const float dy = y + 0.5f - CY;
+    const float lim = 200.0f * 200.0f - dy * dy;
+    if (lim <= 0.0f)
+      continue;
+    const float half = sqrtf(lim) - 1.5f;
+    if (half <= 4.0f)
+      continue;
+    ui::strokeLineAA(s, CX - half, y, CX + half, y, 1.0f, N_GRID);
+  }
+
+  const float deg = synced ? ((float)n.tm.tm_sec + (float)n.usec / 1000000.0f) * 6.0f : 0.0f;
+  ui::strokeCircleAA(s, CX, CY, 215.0f, 4.0f, N_RING_BASE);
+  if (deg > 0.05f)
+  {
+    // 弧分三段取色，近似青→紫→洋红渐变
+    const uint16_t cols[3] = {N_CYAN, N_PURPLE, N_MAGENTA};
+    for (int k = 0; k < 3; k++)
     {
-      const float rad = (e ? a1 : a0) * DEG2RAD_F;
-      xs[n] = CX + radii[k] * sinf(rad);
-      ys[n] = CY - radii[k] * cosf(rad);
-      n++;
+      const float a0 = (float)k * 120.0f;
+      if (deg <= a0)
+        break;
+      const float sw = fminf(deg - a0, 120.0f);
+      ui::strokeArcAA(s, CX, CY, 215.0f, 5.0f, a0, sw, cols[k]);
     }
+  }
+
+  char buf[48];
+  snprintf(buf, sizeof(buf), "%s · %s %02d", WDAY_EN[wdayIdx(n.tm.tm_wday)],
+           MON_EN[n.tm.tm_mon % 12], n.tm.tm_mday);
+  drawTracked(s, FONT_MONO, CX, 138, N_TOP, buf, 2);
+
+  char timeBuf[8];
+  if (synced)
+  {
+    snprintf(timeBuf, sizeof(timeBuf), "%02d:%02d", n.tm.tm_hour, n.tm.tm_min);
+    drawNeonDigits(s, timeBuf, N_CYAN, N_MAGENTA, true);
+    snprintf(buf, sizeof(buf), "%04d.%02d.%02d", n.tm.tm_year + 1900, n.tm.tm_mon + 1,
+             n.tm.tm_mday);
+    drawTracked(s, FONT_MONO, CX, 332, N_BOTTOM, buf, 2);
+  }
+  else
+  {
+    drawNeonDigits(s, "--:--", ui::dim565(N_CYAN, 6), ui::dim565(N_MAGENTA, 6), false);
+    drawSyncHint(s, 332, COL_WARN);
+  }
+}
+
+// 秒环局部刷新：只合成半径 208~222 的像素（这一带没有网格 / 文字）
+static void paintNeonRingBox(const CjkSurface &s, int16_t bx0, int16_t by0, int16_t bx1,
+                             int16_t by1, float deg)
+{
+  bx0 = ui::imax(bx0, 0);
+  by0 = ui::imax(by0, 0);
+  bx1 = ui::imin(bx1, (int16_t)(s.w - 1));
+  by1 = ui::imin(by1, (int16_t)(s.h - 1));
+  if (bx0 > bx1 || by0 > by1)
+    return;
+
+  for (int16_t y = by0; y <= by1; y++)
+  {
+    const float dy = y + 0.5f - CY;
+    for (int16_t x = bx0; x <= bx1; x++)
+    {
+      const float dx = x + 0.5f - CX;
+      const float dist = sqrtf(dx * dx + dy * dy);
+      if (dist < 207.0f || dist > 223.0f)
+        continue;
+
+      uint16_t px = N_BG;
+      const uint8_t cb = ui::coverage(fminf(217.0f - dist, dist - 213.0f));
+      if (cb)
+        px = ui::mix565(px, N_RING_BASE, cb);
+
+      if (deg > 0.0f)
+      {
+        float ang = atan2f(dx, -dy) * 57.2957795f;
+        if (ang < 0.0f)
+          ang += 360.0f;
+        float d = fminf(215.0f + 2.5f - dist, dist - (215.0f - 2.5f));
+        const float dAng = dist * (deg - ang) * DEG2RAD_F;
+        if (dAng < d)
+          d = dAng;
+        const uint8_t ca = ui::coverage(d);
+        if (ca)
+        {
+          uint16_t col = N_CYAN;
+          if (ang >= 120.0f)
+            col = (ang >= 240.0f) ? N_MAGENTA : N_PURPLE;
+          px = ui::mix565(px, col, ca);
+        }
+      }
+
+      if (s.fb)
+        s.fb[(size_t)y * s.w + x] = px;
+      else if (s.gfx)
+        s.gfx->writePixel(x, y, px);
+    }
+  }
+}
+
+// 弧尖变化对应的包围盒（含内外半径端点与落在区间的四向极值）
+static void ringWedgeBBox(float a0, float a1, int16_t &bx0, int16_t &by0, int16_t &bx1,
+                          int16_t &by1)
+{
+  const float radii[2] = {208.0f, 222.0f};
+  float xs[10], ys[10];
+  int cnt = 0;
+  for (int e = 0; e < 2; e++)
+  {
+    const float rad = (e ? a1 : a0) * DEG2RAD_F;
+    for (int k = 0; k < 2; k++)
+    {
+      xs[cnt] = CX + radii[k] * sinf(rad);
+      ys[cnt] = CY - radii[k] * cosf(rad);
+      cnt++;
+    }
+  }
   for (int q = 0; q <= 4; q++)
   {
     const float a = (float)q * 90.0f;
     if (a < a0 || a > a1)
       continue;
     const float rad = a * DEG2RAD_F;
-    xs[n] = CX + RING_R_OUT * sinf(rad);
-    ys[n] = CY - RING_R_OUT * cosf(rad);
-    n++;
+    xs[cnt] = CX + radii[1] * sinf(rad);
+    ys[cnt] = CY - radii[1] * cosf(rad);
+    cnt++;
   }
-
   float x0 = xs[0], x1 = xs[0], y0 = ys[0], y1 = ys[0];
-  for (int i = 1; i < n; i++)
+  for (int i = 1; i < cnt; i++)
   {
     x0 = fminf(x0, xs[i]);
     x1 = fmaxf(x1, xs[i]);
@@ -174,217 +477,377 @@ static void wedgeBBox(float a0, float a1, int16_t &bx0, int16_t &by0, int16_t &b
   by1 = (int16_t)ceilf(y1) + 3;
 }
 
-// 重绘矩形内的整条进度环（底色环 + 进度弧），弧尖在 deg 处。
-// clear=true 用于局部脏矩形：先把框内环附近的像素清成底色再画。
-//
-// 注意不能整块 ui::fillRect：脏矩形四角可能伸到外圈细线（r=231，内侧抗锯齿边从
-// r≈229.75 就开始了），整块清黑会把外圈细线啃出缺口。这里只清 r < 228 的像素：
-// 足够盖住整个环带 219~226.5 的抗锯齿边，又离外圈细线留了 1.7px 余量。
-static void paintRingRect(const CjkSurface &s, int16_t bx0, int16_t by0, int16_t bx1,
-                          int16_t by1, float deg, uint16_t arcColor, bool clear)
+// ============================================================
+// 风格 2：琥珀仪表（驾驶舱计时器）
+// ============================================================
+static void drawCockpit(const CjkSurface &s, const ClockNow &n, bool synced)
 {
-  if (bx0 < 0)
-    bx0 = 0;
-  if (by0 < 0)
-    by0 = 0;
-  if (bx1 > SCREEN_W - 1)
-    bx1 = SCREEN_W - 1;
-  if (by1 > SCREEN_H - 1)
-    by1 = SCREEN_H - 1;
-  if (bx0 > bx1 || by0 > by1)
-    return;
+  ui::fillRect(s, 0, 0, s.w, s.h, K_BG);
+  ui::strokeCircleAA(s, CX, CY, 223.0f, 7.0f, K_BEZEL);
+  ui::strokeCircleAA(s, CX, CY, 215.0f, 1.0f, K_HAIR);
+  ui::strokeCircleAA(s, CX, CY, 207.0f, 2.5f, K_TRACK);
 
-  if (clear)
+  const int h = n.tm.tm_hour % 12, m = n.tm.tm_min, sec = n.tm.tm_sec;
+  const float frac = synced
+                         ? ((float)sec + (float)n.usec / 1000000.0f) / 60.0f
+                         : 0.0f;
+  if (frac > 0.0f)
+    ui::strokeArcAA(s, CX, CY, 207.0f, 2.5f, 0.0f, frac * 360.0f, K_AMBER);
+
+  for (int i = 0; i < 60; i++)
   {
-    const float clearR2 = 228.0f * 228.0f;
-    for (int16_t y = by0; y <= by1; y++)
-    {
-      const float dy = y + 0.5f - CY;
-      const float rem = clearR2 - dy * dy;
-      if (rem <= 0.0f)
-        continue;
-      const float half = sqrtf(rem);
-      const int16_t cx0 = ui::imax(bx0, (int16_t)ceilf(CX - half - 0.5f));
-      const int16_t cx1 = ui::imin(bx1, (int16_t)floorf(CX + half - 0.5f));
-      if (cx0 <= cx1)
-        ui::fillRect(s, cx0, y, (int16_t)(cx1 - cx0 + 1), 1, COL_BG);
-    }
+    const bool major = (i % 5 == 0);
+    const float a = (float)i * 6.0f * DEG2RAD_F;
+    const float sn = sinf(a), cs = cosf(a);
+    const float r1 = major ? 176.0f : 187.0f;
+    const float r2 = major ? 193.0f : 195.0f;
+    ui::strokeLineAA(s, CX + sn * r1, CY - cs * r1, CX + sn * r2, CY - cs * r2,
+                     major ? 5.0f : 2.0f, major ? K_AMBER : K_TICKMIN);
   }
 
-  const float ro2 = (RING_R_OUT + 0.5f) * (RING_R_OUT + 0.5f);
-  const float ri2 = (RING_R_IN - 0.5f) * (RING_R_IN - 0.5f);
+  drawCenteredInkAt(s, FONT_BODY, CX, 89, K_NUM, "12");
+  drawCenteredInkAt(s, FONT_BODY, 377, CY, K_NUM, "3");
+  drawCenteredInkAt(s, FONT_BODY, CX, 377, K_NUM, "6");
+  drawCenteredInkAt(s, FONT_BODY, 89, CY, K_NUM, "9");
 
-  for (int16_t y = by0; y <= by1; y++)
+  drawTracked(s, FONT_MONO, CX, 117, K_LABEL, "ORBIS · CHRONOMETER", 1);
+
+  if (synced)
   {
-    const float dy = y + 0.5f - CY;
-    const float dy2 = dy * dy;
-    if (dy2 > ro2)
-      continue;
+    const float ah = ((float)h + (float)m / 60.0f + (float)sec / 3600.0f) * 30.0f * DEG2RAD_F;
+    const float am = ((float)m + (float)sec / 60.0f) * 6.0f * DEG2RAD_F;
+    const float as = ((float)sec + (float)n.usec / 1000000.0f) * 6.0f * DEG2RAD_F;
 
-    const int16_t xo = (int16_t)sqrtf(ro2 - dy2);
-    const int16_t xi = (dy2 < ri2) ? (int16_t)sqrtf(ri2 - dy2) : 0;
-    const int16_t l0 = ui::imax(bx0, CX - xo), l1 = ui::imin(bx1, CX - xi);
-    const int16_t r0 = ui::imax(bx0, CX + xi), r1 = ui::imin(bx1, CX + xo);
-    if (xi > 0)
-    {
-      if (l0 <= l1)
-        ringSpanC(s, y, dy, l0, l1, deg, arcColor);
-      if (r0 <= r1)
-        ringSpanC(s, y, dy, r0, r1, deg, arcColor);
-    }
-    else
-    {
-      // 内圆还没张开（环的上下两端），整行只画一次
-      if (l0 <= r1)
-        ringSpanC(s, y, dy, l0, r1, deg, arcColor);
-    }
+    drawHand(s, ah, 13.0f, 101.0f, 8.0f, K_HAND);
+    drawHand(s, am, 23.0f, 147.0f, 4.5f, K_HAND);
+    drawHand(s, as, 45.0f, 159.0f, 2.2f, K_AMBER);
+    ui::fillDiscAA(s, CX, CY, 9.0f, K_HUB_BG);
+    ui::strokeCircleAA(s, CX, CY, 9.0f, 3.0f, K_HAND);
+    ui::fillDiscAA(s, CX, CY, 3.0f, K_AMBER);
   }
-}
 
-// ---------------- 各项绘制 ----------------
-
-// 主时间：小时 / 冒号 / 分钟分段画，冒号常亮青色
-void ClockFace::drawTime(const struct tm &now)
-{
-  char hh[4], mm[4];
-  snprintf(hh, sizeof(hh), "%02d", now.tm_hour);
-  snprintf(mm, sizeof(mm), "%02d", now.tm_min);
-
-  const int wHH = cjkTextWidth(FONT_CLOCK, hh);
-  const int wColon = cjkTextWidth(FONT_CLOCK, ":");
-  const int wMM = cjkTextWidth(FONT_CLOCK, mm);
-  const int x = (SCREEN_W - (wHH + wColon + wMM)) / 2;
-
-  // 纵向按数字墨迹居中：固定拿 "0" 来量（各数字墨迹高度差 1px，
-  // 按当前字符串量的话每到整分可能上下跳 1px）；冒号跟着数字的行框走
-  int16_t top, bot;
-  inkBounds(FONT_CLOCK, "0", top, bot);
-  const int16_t yTop = (int16_t)(TIME_INK_Y - (top + bot) / 2);
-
-  cjkDrawText(_surf, x, yTop, FONT_CLOCK, COL_TEXT, hh);
-  cjkDrawText(_surf, x + wHH, yTop, FONT_CLOCK, COL_ACCENT, ":");
-  cjkDrawText(_surf, x + wHH + wColon, yTop, FONT_CLOCK, COL_TEXT, mm);
-}
-
-// 未校时占位：灰色的「--:--」，不展示 1970 年的假时间
-static void drawTimePlaceholder(const CjkSurface &s)
-{
-  const char *hh = "--";
-  const char *colon = ":";
-  const char *mm = "--";
-  const int wHH = cjkTextWidth(FONT_CLOCK, hh);
-  const int wColon = cjkTextWidth(FONT_CLOCK, colon);
-  const int wMM = cjkTextWidth(FONT_CLOCK, mm);
-  const int x = (SCREEN_W - (wHH + wColon + wMM)) / 2;
-
-  // 减号的墨迹在字身中下部（yoff 102..113），单独按它自己的墨迹居中到 TIME_INK_Y
-  int16_t top, bot;
-  inkBounds(FONT_CLOCK, hh, top, bot);
-  const int16_t yTop = (int16_t)(TIME_INK_Y - (top + bot) / 2);
-
-  cjkDrawText(s, x, yTop, FONT_CLOCK, COL_DIM, hh);
-  cjkDrawText(s, x + wHH, yTop, FONT_CLOCK, COL_DIM, colon);
-  cjkDrawText(s, x + wHH + wColon, yTop, FONT_CLOCK, COL_DIM, mm);
-}
-
-void ClockFace::drawDate(const struct tm &now)
-{
-  static const char *WDAY[] = {"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
+  // 底部数字窗：始终画框，内容按时钟状态显示
+  ui::fillRoundRectAA(s, (float)CX, 354.0f, 93.0f, 26.0f, 8.0f, K_WIN_BG);
+  ui::strokeRoundRectAA(s, (float)CX, 354.0f, 93.0f, 26.0f, 8.0f, 2.0f, K_WIN_LINE);
   char buf[32];
-  snprintf(buf, sizeof(buf), "%d月%d日 %s", now.tm_mon + 1, now.tm_mday,
-           WDAY[now.tm_wday % 7]);
-  drawCenteredInk(_surf, FONT_TITLE, DATE_INK_Y, COL_DIM, buf);
+  if (synced)
+  {
+    snprintf(buf, sizeof(buf), "%02d:%02d:%02d", n.tm.tm_hour, m, sec);
+    drawCenteredInkDigits(s, FONT_TITLE, CX, 354, K_AMBER, buf);
+    snprintf(buf, sizeof(buf), "%04d.%02d.%02d %s", n.tm.tm_year + 1900, n.tm.tm_mon + 1,
+             n.tm.tm_mday, WDAY_EN[wdayIdx(n.tm.tm_wday)]);
+    drawTracked(s, FONT_MONO, CX, 408, K_LABEL, buf, 2);
+  }
+  else
+  {
+    drawCenteredInkDigits(s, FONT_TITLE, CX, 354, K_TICKMIN, "--:--:--");
+    drawSyncHint(s, 408, COL_WARN);
+  }
 }
 
-// 只在未校时出现：琥珀色圆点 + 「等待校时」。校时成功后不再显示任何状态文字
-// 不写死「串口」或「网络」：校时来源可以是 USB 串口、USB 网卡 NTP 或 RTC 恢复
-void ClockFace::drawSyncHint()
+// ============================================================
+// 风格 3：和纸留白（米色纸底 + 衬线大字 + 朱印）
+// ============================================================
+static void drawZen(const CjkSurface &s, const ClockNow &n, bool synced)
 {
-  const char *label = "等待校时";
-  const int w = cjkTextWidth(FONT_BODY, label);
-  const int x = (SCREEN_W - w) / 2;
-  int16_t top, bot;
-  inkBounds(FONT_BODY, label, top, bot);
-  const int16_t yTop = (int16_t)(STATUS_INK_Y - (top + bot) / 2);
+  ui::fillRect(s, 0, 0, s.w, s.h, Z_PAPER);
+  ui::strokeCircleAA(s, CX, CY, 222.0f, 1.2f, Z_RIM);
 
-  ui::fillCircleAA(_surf, (int16_t)(x - 13), STATUS_INK_Y, 4, COL_WARN);
-  cjkDrawText(_surf, x, yTop, FONT_BODY, COL_WARN, label);
+  for (int i = 0; i < 12; i++)
+  {
+    const float a = (float)i * 30.0f * DEG2RAD_F;
+    const bool major = (i % 3 == 0);
+    ui::fillDiscAA(s, CX + sinf(a) * 214.0f, CY - cosf(a) * 214.0f, major ? 2.2f : 1.2f,
+                   major ? Z_MARK : Z_MARK_MIN);
+  }
+
+  // 左侧竖排「光阴」
+  drawCenteredInkAt(s, FONT_TITLE, 70, 214, Z_SIDE, "光");
+  drawCenteredInkAt(s, FONT_TITLE, 70, 252, Z_SIDE, "阴");
+
+  char buf[48];
+  if (synced)
+    snprintf(buf, sizeof(buf), "%04d · %02d · %02d", n.tm.tm_year + 1900, n.tm.tm_mon + 1,
+             n.tm.tm_mday);
+  else
+    snprintf(buf, sizeof(buf), "--------");
+  drawTracked(s, FONT_MONO, CX, 142, Z_TOP, buf, 3);
+
+  char timeBuf[8];
+  if (synced)
+    snprintf(timeBuf, sizeof(timeBuf), "%02d:%02d", n.tm.tm_hour, n.tm.tm_min);
+  else
+    snprintf(timeBuf, sizeof(timeBuf), "--:--");
+  drawCenteredInkDigits(s, FONT_SERIF, CX, 228, synced ? Z_INK : Z_MARK, timeBuf);
+
+  ui::strokeLineAA(s, 165.0f, 302.0f, 301.0f, 302.0f, 1.0f, Z_RULE);
+
+  if (synced)
+  {
+    snprintf(buf, sizeof(buf), "%d月%d日 %s", n.tm.tm_mon + 1, n.tm.tm_mday,
+             WDAY_CN_FULL[wdayIdx(n.tm.tm_wday)]);
+    drawCenteredInk(s, FONT_BODY, 336, Z_SUB, buf);
+
+    const float as = (float)n.tm.tm_sec * 6.0f * DEG2RAD_F;
+    ui::fillDiscAA(s, CX + sinf(as) * 202.0f, CY - cosf(as) * 202.0f, 4.5f, Z_RED);
+  }
+  else
+  {
+    drawSyncHint(s, 336, Z_RED);
+  }
+
+  // 朱印「時」
+  ui::fillRoundRectAA(s, (float)CX, 384.0f, 20.0f, 20.0f, 4.0f, Z_RED);
+  drawCenteredInkAt(s, FONT_TITLE, CX, 384, Z_SEAL_TXT, "時");
 }
 
-// 顶部电量：沿用主页那套图标 + 百分比（充电青色、低电琥珀、常态灰色）
-static void drawBolt(const CjkSurface &s, int16_t cx, int16_t cy, uint16_t color)
+// ============================================================
+// 风格 4：绿磷终端（七段式荧光绿数字）
+// ============================================================
+static const char *segMap(char c)
 {
-  ui::fillTriangleAA(s, cx + 2, cy - 7, cx - 4, cy + 1, cx + 0, cy + 1, color);
-  ui::fillTriangleAA(s, cx - 2, cy + 7, cx + 4, cy - 1, cx + 0, cy - 1, color);
+  switch (c)
+  {
+  case '0': return "abcdef";
+  case '1': return "bc";
+  case '2': return "abged";
+  case '3': return "abgcd";
+  case '4': return "fgbc";
+  case '5': return "afgcd";
+  case '6': return "afgecd";
+  case '7': return "abc";
+  case '8': return "abcdefg";
+  case '9': return "abcdfg";
+  case '-': return "g";
+  default: return "";
+  }
 }
 
-void ClockFace::drawBattery()
+// 一位七段数字（70×129，笔画 15，与 mockup 同几何）。on 的段先铺一圈暗绿做柔光，
+// 再画亮段 / 暗段 —— 暗段也留着，像真实数码管未点亮的管芯。
+static void drawSegDigit(const CjkSurface &s, char c, float ox, float oy, uint16_t lit,
+                         bool halo)
 {
-  const bool present = _bat && _bat->present();
-  const bool plugged = present && _bat->plugged();
-  const int pct = present ? _bat->percent() : -1;
+  const float W = 70.0f, H = 129.0f, T = 15.0f, V = 42.0f;
+  const float segs[7][4] = {
+      {T, 0.0f, W - 2 * T, T},          // a 上
+      {W - T, T, T, V},                 // b 右上
+      {W - T, T + V + T, T, V},         // c 右下
+      {T, H - T, W - 2 * T, T},         // d 下
+      {0.0f, T + V + T, T, V},          // e 左下
+      {0.0f, T, T, V},                  // f 左上
+      {T, (H - T) * 0.5f, W - 2 * T, T} // g 中
+  };
+  static const char NAMES[8] = "abcdefg";
+  const char *on = segMap(c);
 
-  uint16_t col = COL_DIM;
-  if (!present)
-    col = COL_RIM;
-  else if (plugged)
-    col = COL_ACCENT;
-  else if (pct >= 0 && pct <= 15)
-    col = COL_WARN;
-
-  char buf[8];
-  const bool showText = present && pct >= 0;
-  int16_t textW = 0;
-  if (showText)
+  if (halo)
   {
-    snprintf(buf, sizeof(buf), "%d%%", pct);
-    textW = (int16_t)cjkTextWidth(FONT_BODY, buf);
+    for (int i = 0; i < 7; i++)
+    {
+      if (!strchr(on, NAMES[i]))
+        continue;
+      const float x = segs[i][0], y = segs[i][1], w = segs[i][2], h = segs[i][3];
+      ui::fillRoundRectAA(s, ox + x + w * 0.5f, oy + y + h * 0.5f, w * 0.5f + 2.5f,
+                          h * 0.5f + 2.5f, 5.5f, T_GLOW);
+    }
   }
-
-  const float halfW = 17.0f, halfH = 10.0f, radius = 5.0f, border = 2.0f;
-  const int16_t gap = showText ? 8 : 0;
-  const int16_t iconW = (int16_t)(2.0f * halfW + 3.0f);
-  const int16_t left = (int16_t)(CX - (textW + gap + iconW) / 2);
-  const int16_t iconCX = (int16_t)(left + textW + gap + halfW);
-
-  ui::strokeRoundRectAA(_surf, iconCX, BATT_CY, halfW, halfH, radius, border, col);
-  ui::fillRoundRectAA(_surf, iconCX + halfW + 1.5f, BATT_CY, 1.5f, 5.0f, 1.2f, col);
-
-  const float iw = halfW - border - 2.0f;
-  const float ih = halfH - border - 1.0f;
-  if (plugged)
+  for (int i = 0; i < 7; i++)
   {
-    // 插着电时图标里放闪电（和主页一致）
-    drawBolt(_surf, iconCX, BATT_CY, COL_TEXT);
-  }
-  else if (present && pct > 0)
-  {
-    const float full = 2.0f * iw;
-    float fw = full * (float)pct / 100.0f;
-    if (fw < 3.0f)
-      fw = 3.0f;
-    if (fw > full)
-      fw = full;
-    ui::fillRoundRectAA(_surf, (iconCX - iw) + fw * 0.5f, BATT_CY, fw * 0.5f, ih, 1.0f, col);
-  }
-
-  if (showText)
-  {
-    int16_t top, bot;
-    inkBounds(FONT_BODY, buf, top, bot);
-    cjkDrawText(_surf, left, (int16_t)(BATT_CY - (top + bot) / 2), FONT_BODY, col, buf);
+    const float x = segs[i][0], y = segs[i][1], w = segs[i][2], h = segs[i][3];
+    const bool active = strchr(on, NAMES[i]) != nullptr;
+    ui::fillRoundRectAA(s, ox + x + w * 0.5f, oy + y + h * 0.5f, w * 0.5f, h * 0.5f, 3.0f,
+                        active ? lit : T_GHOST);
   }
 }
 
-// ---------------- ClockFace ----------------
+static void drawTerminal(const CjkSurface &s, const ClockNow &n, bool synced)
+{
+  ui::fillRect(s, 0, 0, s.w, s.h, T_BG);
+
+  // 外圈虚线刻度：112 段短弧
+  for (int i = 0; i < 112; i++)
+  {
+    const float start = (float)i * (360.0f / 112.0f);
+    ui::strokeArcAA(s, CX, CY, 214.0f, 1.5f, start, 1.4f, T_RIM);
+  }
+
+  char buf[48];
+  drawTracked(s, FONT_MONO, CX, 122, T_DIM, "> ORBIS.SYS v1.0 _ RTC", 1);
+
+  const uint16_t lit = synced ? T_GREEN : T_DIM;
+  char dgt[4];
+  if (synced)
+  {
+    const int hh = n.tm.tm_hour, mm = n.tm.tm_min;
+    dgt[0] = (char)('0' + hh / 10);
+    dgt[1] = (char)('0' + hh % 10);
+    dgt[2] = (char)('0' + mm / 10);
+    dgt[3] = (char)('0' + mm % 10);
+  }
+  else
+  {
+    dgt[0] = '-';
+    dgt[1] = '-';
+    dgt[2] = '-';
+    dgt[3] = '-';
+  }
+  static const float SEG_X[4] = {66.0f, 146.0f, 250.0f, 330.0f};
+  for (int i = 0; i < 4; i++)
+    drawSegDigit(s, dgt[i], SEG_X[i], 152.0f, lit, synced);
+
+  // 闪烁冒号：整秒亮灭交替（1Hz 整屏重绘，无需额外局部刷新）
+  if (synced && (n.tm.tm_sec % 2) == 0)
+  {
+    ui::fillRoundRectAA(s, 233.0f, 191.0f, 9.0f, 9.0f, 3.0f, T_GREEN);
+    ui::fillRoundRectAA(s, 233.0f, 239.0f, 9.0f, 9.0f, 3.0f, T_GREEN);
+  }
+
+  if (synced)
+  {
+    snprintf(buf, sizeof(buf), "%04d-%02d-%02d %s", n.tm.tm_year + 1900, n.tm.tm_mon + 1,
+             n.tm.tm_mday, WDAY_EN[wdayIdx(n.tm.tm_wday)]);
+    drawTracked(s, FONT_MONO, CX, 328, T_GREEN, buf, 2);
+    snprintf(buf, sizeof(buf), "LOCAL %02d:%02d:%02d", n.tm.tm_hour, n.tm.tm_min, n.tm.tm_sec);
+    drawTracked(s, FONT_MONO, CX, 358, T_DIM, buf, 1);
+    // 光标用固定坐标的矩形（不拼进居中文本，避免字形宽度差导致整行漂移）
+    if ((n.tm.tm_sec % 2) == 0)
+      ui::fillRect(s, 318, 344, 12, 16, T_GREEN);
+  }
+  else
+  {
+    drawCenteredInk(s, FONT_MONO, 328, COL_WARN, "WAITING TIME SYNC");
+    drawTracked(s, FONT_MONO, CX, 358, T_DIM, "LOCAL --:--:--", 1);
+  }
+
+  // 扫描线：每 4px 压暗 2px
+  for (int16_t y = 0; y < s.h; y++)
+  {
+    if ((y & 3) >= 2)
+      continue;
+    for (int16_t x = 0; x < s.w; x++)
+      cjkBlendPixel(s, x, y, 0x0000, 4);
+  }
+}
+
+// ============================================================
+// 风格 5：星轨天体
+// ============================================================
+static void drawCelestial(const CjkSurface &s, const ClockNow &n, bool synced)
+{
+  ui::fillRect(s, 0, 0, s.w, s.h, C_BG);
+
+  // 星点：固定公式分布，不随机、不闪烁
+  for (int i = 0; i < 90; i++)
+  {
+    const float x = fmodf((float)i * 137.508f + 23.0f, 466.0f);
+    const float y = fmodf((float)i * 89.13f + 41.0f, 466.0f);
+    const float dx = x - CX, dy = y - CY;
+    const float dist = sqrtf(dx * dx + dy * dy);
+    if (dist < 128.0f || dist > 224.0f)
+      continue;
+    const float r = 0.6f + (float)((i * 7) % 10) / 8.0f;
+    const float op = 0.25f + (float)((i * 13) % 10) / 16.0f;
+    uint8_t cov = (uint8_t)(op * 16.0f + 0.5f);
+    if (cov > 16)
+      cov = 16;
+    ui::fillDiscAA(s, x, y, r, ui::mix565(C_BG, C_STAR, cov));
+  }
+
+  // 内圈虚线轨道（r=196）
+  for (int i = 0; i < 90; i++)
+  {
+    const float start = (float)i * 4.0f;
+    ui::strokeArcAA(s, CX, CY, 196.0f, 1.5f, start, 1.4f, C_ORBIT);
+  }
+
+  // 外圈星轨：底环 + 金色秒弧 + 行星点
+  const float frac = synced ? ((float)n.tm.tm_sec + (float)n.usec / 1000000.0f) / 60.0f : 0.0f;
+  ui::strokeCircleAA(s, CX, CY, 210.0f, 2.5f, C_RING_BASE);
+  if (frac > 0.0f)
+  {
+    ui::strokeArcAA(s, CX, CY, 210.0f, 2.5f, 0.0f, frac * 360.0f, C_GOLD);
+    const float a = frac * 360.0f * DEG2RAD_F;
+    const float px = CX + sinf(a) * 210.0f, py = CY - cosf(a) * 210.0f;
+    ui::fillDiscAA(s, px, py, 7.0f, ui::mix565(C_BG, C_GOLD, 5));
+    ui::fillDiscAA(s, px, py, 3.6f, C_GOLD);
+  }
+
+  // 月相：以 2000-01-06 18:14 UTC 为朔，按 29.53 天周期近似；
+  // 用偏移的底色圆遮掉亮面，相位越接近满月偏移越大
+  const double days = (double)(n.sec - (time_t)947182440) / 86400.0;
+  double ph = fmod(days, 29.53058867);
+  if (ph < 0.0)
+    ph += 29.53058867;
+  ph /= 29.53058867;
+  const double ang = ph * 6.283185307179586;
+  const float off = (float)((1.0 - cos(ang)) * 0.5 * 20.0 * (sin(ang) >= 0.0 ? 1.0 : -1.0));
+  ui::strokeCircleAA(s, CX, 134, 11.0f, 1.0f, C_MOON_RING);
+  ui::fillDiscAA(s, CX, 134, 10.0f, C_MOON);
+  ui::fillDiscAA(s, CX + off, 134, 10.0f, C_BG);
+
+  char buf[48];
+  snprintf(buf, sizeof(buf), "CELESTIAL · %s %04d", MON_EN[n.tm.tm_mon % 12],
+           n.tm.tm_year + 1900);
+  drawTracked(s, FONT_MONO, CX, 170, C_LABEL, buf, 2);
+
+  char timeBuf[8];
+  if (synced)
+    snprintf(timeBuf, sizeof(timeBuf), "%02d:%02d", n.tm.tm_hour, n.tm.tm_min);
+  else
+    snprintf(timeBuf, sizeof(timeBuf), "--:--");
+  drawCenteredInkDigits(s, FONT_SERIF, CX, 228, synced ? C_TEXT : C_RING_BASE, timeBuf);
+
+  if (synced)
+  {
+    snprintf(buf, sizeof(buf), "%02d SEC", n.tm.tm_sec);
+    drawTracked(s, FONT_MONO, CX, 298, C_GOLD_DIM, buf, 4);
+    snprintf(buf, sizeof(buf), "%d月%d日 %s", n.tm.tm_mon + 1, n.tm.tm_mday,
+             WDAY_CN_FULL[wdayIdx(n.tm.tm_wday)]);
+    drawCenteredInk(s, FONT_BODY, 338, C_DATE, buf);
+  }
+  else
+  {
+    drawSyncHint(s, 338, COL_WARN);
+  }
+}
+
+// ============================================================
+// 风格调度 + ClockFace
+// ============================================================
+static void renderStyle(const CjkSurface &s, const ClockNow &n, uint8_t style, bool synced)
+{
+  switch (style)
+  {
+  case 1:
+    drawNeon(s, n, synced);
+    break;
+  case 2:
+    drawCockpit(s, n, synced);
+    break;
+  case 3:
+    drawZen(s, n, synced);
+    break;
+  case 4:
+    drawTerminal(s, n, synced);
+    break;
+  case 5:
+    drawCelestial(s, n, synced);
+    break;
+  case 0:
+  default:
+    drawMinimal(s, n, synced);
+    break;
+  }
+}
 
 void ClockFace::begin(Arduino_GFX *panel, Arduino_Canvas *canvas, Battery *bat)
 {
   _panel = panel;
   _canvas = canvas;
   _bat = bat;
+  (void)_bat;
 
-  // 抗锯齿混合与灰阶字体要直接写像素，只有 rotation 0 的 canvas 帧缓冲才是连续 RGB565
   _surf.fb = (canvas && canvas->getRotation() == 0) ? canvas->getFramebuffer() : nullptr;
   _surf.w = SCREEN_W;
   _surf.h = SCREEN_H;
@@ -392,7 +855,29 @@ void ClockFace::begin(Arduino_GFX *panel, Arduino_Canvas *canvas, Battery *bat)
 
   _synced = false;
   _forceDraw = true;
-  _batRev = 0xFFFFFFFFu;
+  _animating = false;
+  _animStep = 0;
+  _ringDeg = 0.0f;
+  _style = 0;
+  _lastHour = _lastMin = _lastMday = _lastSec = -1;
+
+  Preferences prefs;
+  if (prefs.begin(NVS_NAMESPACE, true))
+  {
+    const uint8_t v = prefs.getUChar(NVS_KEY_STYLE, 0);
+    prefs.end();
+    if (v < STYLE_COUNT)
+      _style = v;
+  }
+}
+
+void ClockFace::saveStyle()
+{
+  Preferences prefs;
+  if (!prefs.begin(NVS_NAMESPACE, false))
+    return;
+  prefs.putUChar(NVS_KEY_STYLE, _style);
+  prefs.end();
 }
 
 void ClockFace::setSynced(bool synced)
@@ -403,129 +888,160 @@ void ClockFace::setSynced(bool synced)
   _forceDraw = true;
 }
 
-void ClockFace::render()
+void ClockFace::renderAll()
 {
   if (!_panel)
     return;
 
-  struct tm now;
-  int32_t usec;
-  readLocal(now, usec);
-
-  // 纯黑铺底：memset 比逐像素填充快得多
-  if (_surf.fb)
-    memset(_surf.fb, 0, (size_t)SCREEN_W * SCREEN_H * 2);
-  else
-    _panel->fillScreen(COL_BG);
-
-  // 外圈细线 + 秒环（未校时只画底槽，不画进度弧）
-  ui::strokeCircleAA(_surf, CX, CY, (float)RIM_R, 1.5f, COL_RIM);
-  const float deg = _synced ? (now.tm_sec + usec / 1000000.0f) * 6.0f : 0.0f;
-  paintRingRect(_surf, 0, 0, SCREEN_W - 1, SCREEN_H - 1, deg, COL_ACCENT, false);
-  _ringDeg = deg;
-
-  drawBattery();
-
-  if (_synced)
-  {
-    drawTime(now);
-    drawDate(now);
-    _lastHour = (int8_t)now.tm_hour;
-    _lastMin = (int8_t)now.tm_min;
-    _lastWday = (int8_t)now.tm_wday;
-    _lastMday = (int8_t)now.tm_mday;
-  }
-  else
-  {
-    drawTimePlaceholder(_surf);
-    drawSyncHint();
-    _lastHour = -1;
-    _lastMin = -1;
-    _lastWday = -1;
-    _lastMday = -1;
-  }
-
+  ClockNow n;
+  readNow(n);
+  renderStyle(_surf, n, _style, _synced);
   if (_canvas)
     screen::pushAll();
 
   _forceDraw = false;
   _frameMs = millis();
-  _batRev = _bat ? _bat->revision() : 0;
+  _lastSec = (int8_t)n.tm.tm_sec;
+  _lastMin = (int8_t)n.tm.tm_min;
+  _lastHour = (int8_t)n.tm.tm_hour;
+  _lastMday = (int8_t)n.tm.tm_mday;
+  _ringDeg = _synced ? ((float)n.tm.tm_sec + (float)n.usec / 1000000.0f) * 6.0f : 0.0f;
 }
 
-// 秒环：只补「旧弧尖 → 新弧尖」那一小块；弧尖本身按 1px 覆盖率过渡，走字连续顺滑
-void ClockFace::updateRing()
+void ClockFace::swipe(int8_t dir)
 {
-  if (!_synced)
+  if (!_panel || _animating || dir == 0)
     return;
 
-  struct tm tm;
-  int32_t usec;
-  readLocal(tm, usec);
-  const float deg = (tm.tm_sec + usec / 1000000.0f) * 6.0f;
+  const uint8_t next = (uint8_t)((_style + (dir > 0 ? 1 : STYLE_COUNT - 1)) % STYLE_COUNT);
+  if (next == _style)
+    return;
 
-  // 分钟翻篇：整圈弧都要退回底槽。不能直接叠画底槽——底环/弧的边缘像素是
-  // 按覆盖率混过的，在旧像素上再混一次会留下发青的亮边（且逐分钟累积）。
-  // 统一走整屏重绘：memset 清黑后重画，连带把时间 / 日期也一次校准（一分钟一次）。
+  // 没有画布时没法做横向拼接：直接瞬时切换
+  if (!_surf.fb)
+  {
+    _style = next;
+    saveStyle();
+    _forceDraw = true;
+    return;
+  }
+
+  // 懒分配两块整屏帧缓冲（PSRAM）：一块存旧帧快照，一块画新风格
+  if (!_slideOld || !_slideNew)
+  {
+    const size_t bytes = (size_t)SCREEN_W * SCREEN_H * sizeof(uint16_t);
+    if (!_slideOld)
+      _slideOld = (uint16_t *)heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
+    if (!_slideNew)
+      _slideNew = (uint16_t *)heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
+    if (!_slideOld || !_slideNew)
+    {
+      free(_slideOld);
+      free(_slideNew);
+      _slideOld = nullptr;
+      _slideNew = nullptr;
+      _style = next;
+      saveStyle();
+      _forceDraw = true;
+      return;
+    }
+  }
+
+  ClockNow n;
+  readNow(n);
+  memcpy(_slideOld, _surf.fb, (size_t)SCREEN_W * SCREEN_H * sizeof(uint16_t));
+  CjkSurface tmp = {_slideNew, SCREEN_W, SCREEN_H, nullptr};
+  renderStyle(tmp, n, next, _synced);
+
+  _slideDir = dir;
+  _toStyle = next;
+  _animStep = 0;
+  _animating = true;
+  Serial.printf("[UI] clock style %u -> %u (dir %d)\n", (unsigned)_style, (unsigned)next,
+                (int)dir);
+}
+
+void ClockFace::stepSlide()
+{
+  if (_animStep >= SLIDE_STEPS)
+  {
+    // 最后一帧已经把新风格整屏拼好；下一拍按新风格完整重绘一次并重置秒 / 分钟追踪
+    _style = _toStyle;
+    saveStyle();
+    _animating = false;
+    _animStep = 0;
+    _forceDraw = true;
+    return;
+  }
+
+  const float p = SLIDE_POS[_animStep++];
+  const int16_t W = SCREEN_W;
+  int16_t shift = (int16_t)(p * (float)W + 0.5f);
+  if (shift < 0)
+    shift = 0;
+  if (shift > W)
+    shift = W;
+
+  uint16_t *fb = _surf.fb;
+  if (!fb || !_slideOld || !_slideNew)
+    return;
+
+  for (int16_t y = 0; y < SCREEN_H; y++)
+  {
+    const uint16_t *o = _slideOld + (size_t)y * W;
+    const uint16_t *nw = _slideNew + (size_t)y * W;
+    uint16_t *d = fb + (size_t)y * W;
+    if (_slideDir > 0)
+    {
+      // 旧页往左滑出，新页从右侧进入
+      const int16_t cut = (int16_t)(W - shift);
+      if (cut > 0)
+        memcpy(d, o + shift, (size_t)cut * sizeof(uint16_t));
+      if (cut < W)
+        memcpy(d + cut, nw, (size_t)(W - cut) * sizeof(uint16_t));
+    }
+    else
+    {
+      // 旧页往右滑出，新页从左侧进入
+      if (shift > 0)
+        memcpy(d, nw + (W - shift), (size_t)shift * sizeof(uint16_t));
+      if (shift < W)
+        memcpy(d + shift, o, (size_t)(W - shift) * sizeof(uint16_t));
+    }
+  }
+  screen::pushAll();
+}
+
+void ClockFace::updateNeonRing(const ClockNow &n)
+{
+  const float deg = ((float)n.tm.tm_sec + (float)n.usec / 1000000.0f) * 6.0f;
+
+  // 分钟翻篇 / 大幅跳变：下一拍整屏重绘
   if (deg < _ringDeg - 1.0f)
   {
     _forceDraw = true;
     return;
   }
-
   const float delta = fabsf(deg - _ringDeg);
   if (delta < 0.005f)
     return;
-
-  if (delta > RING_REDRAW_DEG)
+  if (delta > 6.0f)
   {
-    // 时间被大幅校正（重新对时）这类大跳变，整屏重绘更省更稳
     _forceDraw = true;
     return;
   }
 
-  const float a0 = fmaxf(0.0f, fminf(deg, _ringDeg) - RING_TIP_MARGIN_DEG);
-  const float a1 = fminf(360.0f, fmaxf(deg, _ringDeg) + RING_TIP_MARGIN_DEG);
+  float a0 = fminf(deg, _ringDeg) - 1.0f;
+  float a1 = fmaxf(deg, _ringDeg) + 1.0f;
+  if (a0 < 0.0f)
+    a0 = 0.0f;
+  if (a1 > 360.0f)
+    a1 = 360.0f;
   int16_t bx0, by0, bx1, by1;
-  wedgeBBox(a0, a1, bx0, by0, bx1, by1);
-  paintRingRect(_surf, bx0, by0, bx1, by1, deg, COL_ACCENT, true);
+  ringWedgeBBox(a0, a1, bx0, by0, bx1, by1);
+  paintNeonRingBox(_surf, bx0, by0, bx1, by1, deg);
   screen::push(bx0, by0, (int16_t)(bx1 - bx0 + 1), (int16_t)(by1 - by0 + 1));
   _ringDeg = deg;
-}
-
-// 分钟变化才重画主时间；跨日才重画日期
-void ClockFace::updateTimeText()
-{
-  if (!_synced)
-    return;
-
-  struct timeval tv;
-  gettimeofday(&tv, nullptr);
-  struct tm now;
-  localtime_r(&tv.tv_sec, &now);
-
-  const bool timeChanged = (now.tm_hour != _lastHour || now.tm_min != _lastMin);
-  const bool dateChanged = (now.tm_wday != _lastWday || now.tm_mday != _lastMday);
-  if (!timeChanged && !dateChanged)
-    return;
-
-  if (timeChanged)
-  {
-    ui::fillRect(_surf, TIME_BOX_X0, TIME_BOX_Y0, TIME_BOX_W, TIME_BOX_H, COL_BG);
-    drawTime(now);
-    screen::push(TIME_BOX_X0, TIME_BOX_Y0, TIME_BOX_W, TIME_BOX_H);
-    _lastHour = (int8_t)now.tm_hour;
-    _lastMin = (int8_t)now.tm_min;
-  }
-
-  if (dateChanged)
-  {
-    ui::fillRect(_surf, DATE_BOX_X0, DATE_BOX_Y0, DATE_BOX_W, DATE_BOX_H, COL_BG);
-    drawDate(now);
-    screen::push(DATE_BOX_X0, DATE_BOX_Y0, DATE_BOX_W, DATE_BOX_H);
-    _lastWday = (int8_t)now.tm_wday;
-    _lastMday = (int8_t)now.tm_mday;
-  }
 }
 
 void ClockFace::tick()
@@ -533,25 +1049,44 @@ void ClockFace::tick()
   if (!_panel)
     return;
 
-  const uint32_t now = millis();
-  const uint32_t batRev = _bat ? _bat->revision() : 0;
-
-  // 切页 / 唤醒 / 方向切换 / 校时状态变化 / 电量变化 → 整屏重绘
-  if (_forceDraw || batRev != _batRev)
+  if (_animating)
   {
-    render();
+    stepSlide();
+    return;
+  }
+
+  if (_forceDraw)
+  {
+    renderAll();
     return;
   }
 
   if (!_synced)
     return;
 
-  if (now - _frameMs < FRAME_MS)
-    return;
-  _frameMs = now;
+  ClockNow n;
+  readNow(n);
 
-  updateRing();
-  if (_forceDraw)
-    return;   // 分钟翻篇 / 大跳变：下一拍整屏重绘（时间日期也随之更新）
-  updateTimeText();
+  const bool minuteChanged = (n.tm.tm_min != _lastMin || n.tm.tm_hour != _lastHour ||
+                              n.tm.tm_mday != _lastMday);
+
+  if (_style == 1 && _surf.fb)
+  {
+    // 霓虹数字：分钟级变化整屏重绘，其余时间只补秒环弧尖（~30fps 局部推屏）
+    if (minuteChanged)
+    {
+      renderAll();
+      return;
+    }
+    const uint32_t nowMs = millis();
+    if (nowMs - _frameMs < RING_FRAME_MS)
+      return;
+    _frameMs = nowMs;
+    updateNeonRing(n);
+    return;
+  }
+
+  // 其余风格（含无画布回退）：秒变化整屏重绘一次（1Hz）
+  if (n.tm.tm_sec != _lastSec || minuteChanged)
+    renderAll();
 }

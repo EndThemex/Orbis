@@ -57,6 +57,12 @@ static int16_t homeX0 = 0, homeY0 = 0;
 static int16_t homeMaxMove = 0;  // 这次按下过程中最大的单轴位移，用来判「几乎没动」
 static bool homeDragged = false; // 已经判成滑动，松手时就不能再当点击
 
+// 表盘手势：左右滑动切换时钟风格。阈值与主页共用同一套死区（12~30px）：
+// 横向位移够大且横向占优才算切换，斜着划 / 上下摸都不响应。
+static bool clockDown = false;
+static int16_t clockX0 = 0, clockY0 = 0;
+static bool clockDragged = false;
+
 // 屏幕开关 / PWR 按键
 static bool screenOn = true;
 static bool pmuOk = false;
@@ -370,6 +376,9 @@ static void pollTouch()
     // 设置页的滑块就是靠这一下把亮度写进 NVS
     if (currentApp == APP_SETTINGS)
       settings.onTouchRelease();
+    // 表盘左右滑：松手只清掉按下状态（切页在移动过程中已经触发）
+    if (currentApp == APP_CLOCK)
+      clockDown = false;
     return;
   }
 
@@ -396,6 +405,22 @@ static void pollTouch()
         // 手指往上推 = 下一页（内容和列表一样往上走）；往下拉 = 上一页。
         // 首尾是接起来的，最后一页再往上推会绕回主页
         home.swipe(dy < 0 ? +1 : -1);
+      }
+    }
+    if (currentApp == APP_CLOCK && clockDown && !clockDragged)
+    {
+      const int16_t dx = (int16_t)(x[0] - clockX0);
+      const int16_t dy = (int16_t)(y[0] - clockY0);
+      const int16_t adx = (int16_t)(dx < 0 ? -dx : dx);
+      const int16_t ady = (int16_t)(dy < 0 ? -dy : dy);
+      // 横向占优才算切风格：斜着划、上下摸都不响应
+      if (adx >= HOME_SWIPE_PX && adx > ady)
+      {
+        clockDragged = true;
+        // 手指往左滑 = 下一个风格；往右滑 = 上一个（首尾循环）
+        clockFace.swipe(dx < 0 ? +1 : -1);
+        Serial.printf("[TOUCH] clock swipe dx=%d -> style %u\n", dx,
+                      (unsigned)clockFace.style());
       }
     }
     if (currentApp == APP_SETTINGS)
@@ -429,7 +454,12 @@ static void pollTouch()
     Serial.printf("[TOUCH] down (%d,%d) pts=%u -> poke\n", x[0], y[0], points);
     break;
   case APP_CLOCK:
-    // 表盘没有可点元素（返回主页靠 BOOT / 双击 PWR），触摸只负责亮屏（上面已处理）
+    // 表盘没有可点元素（返回主页靠 BOOT / 双击 PWR），触摸只记起点，
+    // 移动时判左右滑切换风格
+    clockDown = true;
+    clockX0 = x[0];
+    clockY0 = y[0];
+    clockDragged = false;
     break;
   case APP_SETTINGS:
   {
@@ -698,7 +728,8 @@ void loop()
     tickActive();
   // 亮屏 5ms 让 UI 的 30fps 节拍更准；黑屏（媒体页/插着 USB 那两种）没必要那么勤。
   // 主页翻页时一帧本来就被绘制 + 推屏占满，5ms 的睡眠只是白等，压到 1ms
-  if (currentApp == APP_HOME && home.animating())
+  if ((currentApp == APP_HOME && home.animating()) ||
+      (currentApp == APP_CLOCK && clockFace.animating()))
     delay(1);
   else
     delay(screenOn ? 5 : 20);

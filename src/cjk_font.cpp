@@ -262,6 +262,72 @@ int cjkDrawText(const CjkSurface &surf, int x, int yTop, const CjkFont &font,
   return pen - x;
 }
 
+// 两个 RGB565 颜色按 t/255 线性混合（渐变文字逐列取色用）
+static inline uint16_t lerp565(uint16_t a, uint16_t b, uint32_t t)
+{
+  if (t >= 255u)
+    return b;
+  const uint32_t inv = 255u - t;
+  const uint32_t ar = (a >> 11) & 0x1F, ag = (a >> 5) & 0x3F, ab = a & 0x1F;
+  const uint32_t br = (b >> 11) & 0x1F, bg = (b >> 5) & 0x3F, bb = b & 0x1F;
+  const uint32_t r = (ar * inv + br * t) / 255u;
+  const uint32_t g = (ag * inv + bg * t) / 255u;
+  const uint32_t bl = (ab * inv + bb * t) / 255u;
+  return (uint16_t)((r << 11) | (g << 5) | bl);
+}
+
+int cjkDrawTextGradient(const CjkSurface &surf, int x, int yTop, const CjkFont &font,
+                        uint16_t leftColor, uint16_t rightColor, const char *utf8)
+{
+  const int total = cjkTextWidth(font, utf8);
+  int pen = x;
+  while (*utf8)
+  {
+    const CjkGlyph *g = cjkFind(font, cjkNextCodepoint(utf8));
+    if (g && g->w && g->h)
+    {
+      const int gx = pen + g->xoff;
+      const int gy = yTop + g->yoff;
+      const int stride = (g->w + 3) >> 2;
+
+      int x0 = 0, x1 = g->w;
+      if (gx < 0)
+        x0 = -gx;
+      if (gx + g->w > surf.w)
+        x1 = surf.w - gx;
+      int y0 = 0, y1 = g->h;
+      if (gy < 0)
+        y0 = -gy;
+      if (gy + g->h > surf.h)
+        y1 = surf.h - gy;
+
+      for (int yy = y0; yy < y1; yy++)
+      {
+        const uint8_t *src = font.bits + g->off + (size_t)yy * stride;
+        const int py = gy + yy;
+        for (int xx = x0; xx < x1; xx++)
+        {
+          const uint8_t cov = COVERAGE[(src[xx >> 2] >> (6 - 2 * (xx & 3))) & 0x03];
+          if (!cov)
+            continue;
+          int t = 0;
+          if (total > 0)
+          {
+            t = ((gx + xx - x) * 255) / total;
+            if (t < 0)
+              t = 0;
+            else if (t > 255)
+              t = 255;
+          }
+          cjkBlendPixel(surf, gx + xx, py, lerp565(leftColor, rightColor, (uint32_t)t), cov);
+        }
+      }
+    }
+    pen += glyphAdvance(font, g);
+  }
+  return pen - x;
+}
+
 // 带亚像素横向偏移的字形：把每列覆盖率按 1/16 权重摊到相邻两列后再混合一次，
 // 这样滚动位置可以落在像素之间，视觉上才是匀速滑动。
 static void drawGlyphSubpixel(const CjkSurface &surf, int x, int yTop, const CjkFont &font,

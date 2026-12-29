@@ -49,6 +49,9 @@ extern const CjkFont FONT_TITLE;
 extern const CjkFont FONT_BODY;
 extern const CjkFont FONT_NUM;
 extern const CjkFont FONT_CLOCK;
+extern const CjkFont FONT_SERIF; // 128px 衬线数字（和纸留白 / 星轨天体主时间）
+extern const CjkFont FONT_MONO;  // 18px 等宽拉丁（绿磷终端 / 小标签）
+extern const CjkFont FONT_NEON;  // 124px 粗体数字（霓虹数字主时间）
 
 // UTF-8 解码：返回当前码位并把 s 前移；非法字节按 1 字节跳过
 uint32_t cjkNextCodepoint(const char *&s);
@@ -63,6 +66,10 @@ void cjkBlendPixel(const CjkSurface &surf, int16_t x, int16_t y, uint16_t color,
 // yTop = 行顶（ascent 之上），返回本行实际宽度
 int cjkDrawText(const CjkSurface &surf, int x, int yTop, const CjkFont &font,
                 uint16_t color, const char *utf8);
+
+// 水平渐变文字：从左端 leftColor 线性过渡到右端 rightColor（霓虹数字用）
+int cjkDrawTextGradient(const CjkSurface &surf, int x, int yTop, const CjkFont &font,
+                        uint16_t leftColor, uint16_t rightColor, const char *utf8);
 
 // 单字绘制：penX 是「笔位」，字形实际落在 penX + glyph->xoff。
 // 竖排 / 贴弧这类要逐字算位置的排版用得上 —— cjkDrawText 只能排成一条横线，
