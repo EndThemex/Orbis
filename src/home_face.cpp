@@ -191,8 +191,6 @@ static void drawCenteredAt(const CjkSurface &s, const CjkFont &font, int yTop, u
 
 void HomeFace::begin(Arduino_GFX *panel, Arduino_Canvas *canvas, Battery *bat)
 {
-  _panel = panel;
-  _canvas = canvas;
   _canvasGfx = canvas ? (Arduino_GFX *)canvas : panel;
   _bat = bat;
 

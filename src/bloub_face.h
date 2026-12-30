@@ -111,9 +111,7 @@ private:
   void markDirty(float x, float y);
   void markDirtyRect(const Rect &r);
 
-  Arduino_GFX *_panel = nullptr;
   Arduino_GFX *_gfx = nullptr;
-  Arduino_Canvas *_canvas = nullptr;
   CjkSurface _surf = {nullptr, 0, 0, nullptr};
 
   // 轮廓多边形：64 个采样点 → 4 倍细化的 Catmull-Rom，共 256 点（末点重复首点）

@@ -39,8 +39,3 @@
 // 运行期作为「返回主页」键。注意 GPIO0 是 strapping 引脚：开机瞬间按住会进下载模式，
 // 所以程序里只在 setup 之后才把它当普通输入用。
 #define BOOT_BTN 0
-
-// ---- SD 卡（1-bit SDMMC，挂载期间勿复用 GPIO1/2/3）----
-#define SDMMC_CLK 2
-#define SDMMC_CMD 1
-#define SDMMC_DATA 3

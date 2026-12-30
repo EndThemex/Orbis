@@ -9,12 +9,13 @@
 #include <sys/time.h>
 #include <time.h>
 
+#include "battery.h"
 #include "board_pins.h"
 #include "screen.h"
 #include "ui_draw.h"
 
 // ============================================================
-// 多风格时钟表盘：6 种风格见 clock_face.h 顶部说明
+// 多风格时钟表盘：7 种风格见 clock_face.h 顶部说明
 // 所有绘制都只依赖 CjkSurface（canvas 帧缓冲或面板回退），
 // 因此切换动画可以把新风格先画进临时帧缓冲再横向拼接。
 // ============================================================
@@ -22,7 +23,7 @@
 static const int16_t CX = SCREEN_W / 2; // 233
 static const int16_t CY = SCREEN_H / 2; // 233
 static const float DEG2RAD_F = 0.0174532925f;
-static const uint32_t RING_FRAME_MS = 33; // 霓虹秒环 30fps
+static const uint32_t RING_FRAME_MS = 33; // 霓虹 / 三环秒环 30fps
 
 static const char *NVS_NAMESPACE = "orbis";
 static const char *NVS_KEY_STYLE = "clkui";
@@ -33,6 +34,8 @@ static const int16_t SLIDE_STEPS = (int16_t)(sizeof(SLIDE_POS) / sizeof(SLIDE_PO
 
 static const char *WDAY_CN_FULL[] = {"星期日", "星期一", "星期二", "星期三",
                                      "星期四", "星期五", "星期六"};
+static const char *WDAY_CN_SHORT[] = {"周日", "周一", "周二", "周三",
+                                      "周四", "周五", "周六"};
 static const char *WDAY_EN[] = {"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"};
 static const char *MON_EN[] = {"JAN", "FEB", "MAR", "APR", "MAY", "JUN",
                                "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"};
@@ -114,6 +117,13 @@ static const uint16_t C_LABEL = UI_RGB565(127, 147, 184);
 static const uint16_t C_DATE = UI_RGB565(169, 184, 212);
 static const uint16_t C_MOON_RING = UI_RGB565(43, 63, 102);
 static const uint16_t C_STAR = UI_RGB565(223, 232, 255);
+
+// 6 三环轨道
+static const uint16_t O_RIM = UI_RGB565(48, 56, 74);
+static const uint16_t O_TEXT = UI_RGB565(232, 238, 248);
+static const uint16_t O_DIM = UI_RGB565(176, 188, 208);
+static const uint16_t O_DIMMER = UI_RGB565(104, 116, 136);
+static const uint16_t O_ACCENT = UI_RGB565(0, 214, 255);
 
 // ---------------- 小工具 ----------------
 
@@ -813,9 +823,406 @@ static void drawCelestial(const CjkSurface &s, const ClockNow &n, bool synced)
 }
 
 // ============================================================
+// 风格 6：三环轨道（Apple Fitness 风格）
+//
+// 三条 18px 圆头渐变环分别表示时 / 分 / 秒，下面垫同色暗底槽与柔光。
+// 秒环按毫秒连续走（30fps 局部补弧尖），分环每秒补一次弧尖，小时环随整屏重绘。
+// ============================================================
+struct OrbitalRing
+{
+  float r;
+  float w;
+  uint16_t cFrom;
+  uint16_t cTo;
+  uint16_t track;
+  uint8_t glow16;
+};
+
+static const OrbitalRing ORB_RINGS[3] = {
+    {198.0f, 18.0f, UI_RGB565(255, 79, 123), UI_RGB565(255, 45, 85), UI_RGB565(58, 15, 29), 2},
+    {169.0f, 18.0f, UI_RGB565(198, 249, 74), UI_RGB565(111, 224, 31), UI_RGB565(29, 46, 12), 2},
+    {140.0f, 18.0f, UI_RGB565(124, 245, 255), UI_RGB565(0, 184, 255), UI_RGB565(8, 43, 54), 3},
+};
+static const float ORB_GLOW_EXTRA = 5.0f;  // 柔光比主体每侧多出的宽度
+static const float ORB_SEC_PAD_DEG = 7.0f; // 秒环弧尖脏区角度余量
+static const float ORB_MIN_PAD_DEG = 6.0f; // 分环弧尖脏区角度余量
+static const float ORB_REDRAW_DEG = 6.0f;  // 单帧跳变超过此角度就整屏重绘
+static const int16_t ORB_BATT_CY = 150;
+static const int16_t ORB_TIME_INK_Y = 230; // 82px 数字墨迹中心
+static const int16_t ORB_DATE_INK_Y = 296; // 22px 日期墨迹中心
+static const int16_t ORB_HINT_INK_Y = 300; // 未校时提示墨迹中心
+static const int16_t ORB_HH_END = 222;
+static const int16_t ORB_MM_START = 244;
+
+struct ClockBox
+{
+  int16_t x0, y0, x1, y1;
+};
+
+static inline uint16_t lerp565(uint16_t a, uint16_t b, float t)
+{
+  const float ar = (float)(a >> 11), ag = (float)((a >> 5) & 0x3F), ab = (float)(a & 0x1F);
+  const float br = (float)(b >> 11), bg = (float)((b >> 5) & 0x3F), bb = (float)(b & 0x1F);
+  const uint16_t rr = (uint16_t)(ar + (br - ar) * t + 0.5f);
+  const uint16_t gg = (uint16_t)(ag + (bg - ag) * t + 0.5f);
+  const uint16_t bl = (uint16_t)(ab + (bb - ab) * t + 0.5f);
+  return (uint16_t)((rr << 11) | (gg << 5) | bl);
+}
+
+// 像素方向是否落在 [0, sweep]（自 12 点顺时针）的扇区内。
+// 只用内积 / 外积判断，避免逐像素 atan2f。
+static inline bool angleInArc(float dx, float dy, float sweep, float sTrig, float cTrig)
+{
+  if (sweep >= 359.9f)
+    return true;
+  if (sweep <= 180.0f)
+    return (dx >= 0.0f) && (cTrig * dx + sTrig * dy <= 0.0f);
+  return !((dx < 0.0f) && (sTrig * dy + cTrig * dx > 0.0f));
+}
+
+static inline void putBlack(const CjkSurface &s, int16_t x, int16_t y)
+{
+  if (s.fb)
+    s.fb[(size_t)y * s.w + x] = 0;
+  else if (s.gfx)
+    s.gfx->writePixel(x, y, 0);
+}
+
+static bool clipBox(ClockBox &b)
+{
+  if (b.x0 < 0)
+    b.x0 = 0;
+  if (b.y0 < 0)
+    b.y0 = 0;
+  if (b.x1 > SCREEN_W - 1)
+    b.x1 = SCREEN_W - 1;
+  if (b.y1 > SCREEN_H - 1)
+    b.y1 = SCREEN_H - 1;
+  return (b.x0 <= b.x1) && (b.y0 <= b.y1);
+}
+
+// 环形扇区（中心角 a0→a1，半径 rMin..rMax，两端各多 padDeg）的外接矩形
+static void arcBandBBox(ClockBox &b, float a0, float a1, float rMin, float rMax, float padDeg)
+{
+  const float lo = a0 - padDeg;
+  const float hi = a1 + padDeg;
+  float minx = 1e9f, maxx = -1e9f, miny = 1e9f, maxy = -1e9f;
+  const float radii[2] = {rMin, rMax};
+  for (int e = 0; e < 2; e++)
+  {
+    const float rad = (e == 0 ? lo : hi) * DEG2RAD_F;
+    const float sn = sinf(rad), cs = cosf(rad);
+    for (int k = 0; k < 2; k++)
+    {
+      const float x = (float)CX + radii[k] * sn;
+      const float y = (float)CY - radii[k] * cs;
+      if (x < minx)
+        minx = x;
+      if (x > maxx)
+        maxx = x;
+      if (y < miny)
+        miny = y;
+      if (y > maxy)
+        maxy = y;
+    }
+  }
+  for (int q = 0; q < 4; q++)
+  {
+    float aa = (float)q * 90.0f;
+    while (aa < lo)
+      aa += 360.0f;
+    if (aa > hi)
+      continue;
+    const float rad = (float)q * 90.0f * DEG2RAD_F;
+    const float sn = sinf(rad), cs = cosf(rad);
+    for (int k = 0; k < 2; k++)
+    {
+      const float x = (float)CX + radii[k] * sn;
+      const float y = (float)CY - radii[k] * cs;
+      if (x < minx)
+        minx = x;
+      if (x > maxx)
+        maxx = x;
+      if (y < miny)
+        miny = y;
+      if (y > maxy)
+        maxy = y;
+    }
+  }
+  b.x0 = (int16_t)floorf(minx) - 1;
+  b.y0 = (int16_t)floorf(miny) - 1;
+  b.x1 = (int16_t)ceilf(maxx) + 1;
+  b.y1 = (int16_t)ceilf(maxy) + 1;
+}
+
+// 圆弧扫掠的弧段覆盖率（单位 1/16）：径向带 + 两端圆头。
+static inline uint8_t arcCoverage(float dx, float dy, float dr, float halfW,
+                                  float sweep, float sTrig, float cTrig,
+                                  float ex, float ey, float r, bool full, bool inSpan)
+{
+  if (full)
+    return ui::coverage(halfW - dr);
+  uint8_t cov = inSpan ? ui::coverage(halfW - dr) : 0;
+  const float lim = halfW + 0.5f;
+  const float lim2 = lim * lim;
+  // 起点圆头（12 点方向）
+  float ddx = dx;
+  float ddy = dy + r;
+  float d2 = ddx * ddx + ddy * ddy;
+  if (d2 < lim2)
+  {
+    const uint8_t cc = ui::coverage(halfW - sqrtf(d2));
+    if (cc > cov)
+      cov = cc;
+  }
+  // 终点圆头
+  ddx = dx - ex;
+  ddy = dy - ey;
+  d2 = ddx * ddx + ddy * ddy;
+  if (d2 < lim2)
+  {
+    const uint8_t cc = ui::coverage(halfW - sqrtf(d2));
+    if (cc > cov)
+      cov = cc;
+  }
+  return cov;
+}
+
+// 单条环：底槽 + 柔光 + 渐变圆头弧。全屏与局部刷新共用，
+// clip 是处理范围；clearFirst=true 时先把带内像素清黑再重画。
+static void paintOrbitalRing(const CjkSurface &s, const OrbitalRing &rg, float sweepDeg,
+                             const ClockBox &clip, bool clearFirst)
+{
+  const float r = rg.r;
+  const float hw = rg.w * 0.5f;
+  const float glowHalf = hw + ORB_GLOW_EXTRA;
+  const float rOut = r + glowHalf + 1.0f;
+  const float rIn = r - glowHalf - 1.0f;
+  const float rOut2 = rOut * rOut;
+  const float rIn2 = rIn > 0.0f ? rIn * rIn : 0.0f;
+  const bool arc = sweepDeg > 0.02f;
+  const bool full = sweepDeg >= 359.9f;
+  const float rad = sweepDeg * DEG2RAD_F;
+  const float sTrig = sinf(rad), cTrig = cosf(rad);
+  const float ex = r * sTrig, ey = -r * cTrig;
+
+  const int16_t yA = ui::imax(clip.y0, (int16_t)floorf((float)CY - rOut));
+  const int16_t yB = ui::imin(clip.y1, (int16_t)ceilf((float)CY + rOut));
+  for (int16_t y = yA; y <= yB; y++)
+  {
+    const float dy = (float)y + 0.5f - (float)CY;
+    const float dy2 = dy * dy;
+    if (dy2 > rOut2)
+      continue;
+    const float xo = sqrtf(rOut2 - dy2);
+    const float xi = (rIn > 0.0f && dy2 < rIn2) ? sqrtf(rIn2 - dy2) : 0.0f;
+
+    float spans[4];
+    const int nSpans = (xi > 0.0f) ? 2 : 1;
+    if (nSpans == 2)
+    {
+      spans[0] = (float)CX - xo;
+      spans[1] = (float)CX - xi;
+      spans[2] = (float)CX + xi;
+      spans[3] = (float)CX + xo;
+    }
+    else
+    {
+      spans[0] = (float)CX - xo;
+      spans[1] = (float)CX + xo;
+    }
+
+    for (int sp = 0; sp < nSpans; sp++)
+    {
+      int16_t xa = (int16_t)ceilf(spans[sp * 2] - 0.5f);
+      int16_t xb = (int16_t)floorf(spans[sp * 2 + 1] - 0.5f);
+      if (xa < clip.x0)
+        xa = clip.x0;
+      if (xb > clip.x1)
+        xb = clip.x1;
+      for (int16_t x = xa; x <= xb; x++)
+      {
+        const float dx = (float)x + 0.5f - (float)CX;
+        const float dist = sqrtf(dx * dx + dy2);
+        const float dr = fabsf(dist - r);
+
+        if (clearFirst && dr <= glowHalf + 0.6f)
+          putBlack(s, x, y);
+
+        // 同色暗底槽
+        uint8_t cov = ui::coverage(hw - dr);
+        if (cov)
+          cjkBlendPixel(s, x, y, rg.track, cov);
+
+        if (!arc)
+          continue;
+
+        const bool inSpan = angleInArc(dx, dy, sweepDeg, sTrig, cTrig);
+        const bool nearGlow = dr <= glowHalf + 0.5f;
+        const bool nearMain = dr <= hw + 0.5f;
+        if (!nearGlow && !nearMain)
+          continue;
+
+        // 对角线性渐变：t = ((x + y + 1) - 146) / 640
+        float t = ((float)x + (float)y + 1.0f - 146.0f) * (1.0f / 640.0f);
+        if (t < 0.0f)
+          t = 0.0f;
+        else if (t > 1.0f)
+          t = 1.0f;
+        const uint16_t col = lerp565(rg.cFrom, rg.cTo, t);
+
+        // 柔光底层
+        if (nearGlow)
+        {
+          uint8_t gc = arcCoverage(dx, dy, dr, glowHalf, sweepDeg, sTrig, cTrig, ex, ey, r,
+                                   full, inSpan);
+          if (gc)
+          {
+            gc = (uint8_t)((gc * rg.glow16 + 8) >> 4);
+            if (gc)
+              cjkBlendPixel(s, x, y, col, gc);
+          }
+        }
+        // 渐变主体（圆头端点）
+        if (nearMain)
+        {
+          const uint8_t mc = arcCoverage(dx, dy, dr, hw, sweepDeg, sTrig, cTrig, ex, ey, r,
+                                         full, inSpan);
+          if (mc)
+            cjkBlendPixel(s, x, y, col, mc);
+        }
+      }
+    }
+  }
+}
+
+static void drawOrbitalBolt(const CjkSurface &s, int16_t cx, int16_t cy, uint16_t color)
+{
+  ui::fillTriangleAA(s, cx + 2, cy - 7, cx - 4, cy + 1, cx + 0, cy + 1, color);
+  ui::fillTriangleAA(s, cx - 2, cy + 7, cx + 4, cy - 1, cx + 0, cy - 1, color);
+}
+
+// 内圈电量：小号电池图标 + 百分比（充电青色、低电琥珀、常态灰色）
+static void drawOrbitalBattery(const CjkSurface &s, Battery *bat, int16_t cy)
+{
+  const bool present = bat && bat->present();
+  const bool plugged = present && bat->plugged();
+  const int pct = present ? bat->percent() : -1;
+
+  uint16_t col = O_DIM;
+  if (!present)
+    col = O_RIM;
+  else if (plugged)
+    col = O_ACCENT;
+  else if (pct >= 0 && pct <= 15)
+    col = COL_WARN;
+
+  char buf[8];
+  const bool showText = present && pct >= 0;
+  int16_t textW = 0;
+  if (showText)
+  {
+    snprintf(buf, sizeof(buf), "%d%%", pct);
+    textW = (int16_t)cjkTextWidth(FONT_BODY, buf);
+  }
+
+  // 图标主体 30×18、圆角 4.5、描边 2；图标在左、百分比在右，整体居中
+  const float halfW = 15.0f, halfH = 9.0f, radius = 4.5f, border = 2.0f;
+  const float gap = showText ? 8.0f : 0.0f;
+  const float iconW = 2.0f * halfW + 3.0f;
+  const float left = (float)CX - (iconW + gap + (float)textW) * 0.5f;
+  const float iconCX = left + halfW;
+
+  ui::strokeRoundRectAA(s, iconCX, (float)cy, halfW, halfH, radius, border, col);
+  ui::fillRoundRectAA(s, iconCX + halfW + 2.0f, (float)cy, 1.5f, 3.5f, 1.2f, col);
+
+  const float iw = halfW * 2.0f - (border + 4.0f);
+  const float ih = halfH * 2.0f - (border + 4.0f);
+  if (plugged)
+  {
+    drawOrbitalBolt(s, (int16_t)iconCX, cy, O_TEXT);
+  }
+  else if (present && pct > 0)
+  {
+    float fw = iw * (float)pct / 100.0f;
+    if (fw < 3.0f)
+      fw = 3.0f;
+    ui::fillRoundRectAA(s, (iconCX - halfW + border + 2.0f) + fw * 0.5f, (float)cy, fw * 0.5f,
+                        ih * 0.5f, 1.5f, col);
+  }
+
+  if (showText)
+  {
+    int16_t top, bot;
+    inkBounds(FONT_BODY, buf, top, bot);
+    cjkDrawText(s, (int16_t)(left + iconW + gap), (int16_t)(cy - (top + bot) / 2), FONT_BODY,
+                col, buf);
+  }
+}
+
+static void orbitalProgress(const ClockNow &n, bool synced, float progs[3])
+{
+  if (!synced)
+  {
+    progs[0] = progs[1] = progs[2] = 0.0f;
+    return;
+  }
+  const float secFloat = (float)n.tm.tm_sec + (float)n.usec / 1000000.0f;
+  progs[0] = (((float)(n.tm.tm_hour % 12) + (float)n.tm.tm_min / 60.0f +
+               secFloat / 3600.0f) / 12.0f) * 360.0f;
+  progs[1] = (((float)n.tm.tm_min + secFloat / 60.0f) / 60.0f) * 360.0f;
+  progs[2] = secFloat * 6.0f;
+}
+
+static void drawOrbital(const CjkSurface &s, const ClockNow &n, bool synced, Battery *bat)
+{
+  ui::fillRect(s, 0, 0, s.w, s.h, 0x0000);
+  ui::strokeCircleAA(s, CX, CY, 231.0f, 1.4f, O_RIM);
+
+  float progs[3];
+  orbitalProgress(n, synced, progs);
+  const ClockBox full = {0, 0, (int16_t)(SCREEN_W - 1), (int16_t)(SCREEN_H - 1)};
+  for (int i = 0; i < 3; i++)
+    paintOrbitalRing(s, ORB_RINGS[i], progs[i], full, false);
+
+  drawOrbitalBattery(s, bat, ORB_BATT_CY);
+
+  char hh[4], mm[4];
+  char colon[2] = ":";
+  snprintf(hh, sizeof(hh), "%02d", n.tm.tm_hour);
+  snprintf(mm, sizeof(mm), "%02d", n.tm.tm_min);
+  const char *hStr = synced ? hh : "--";
+  const char *mStr = synced ? mm : "--";
+  const uint16_t timeCol = synced ? O_TEXT : O_DIMMER;
+
+  const int wHH = cjkTextWidth(FONT_CLOCK_S, hStr);
+  const int wColon = cjkTextWidth(FONT_CLOCK_S, colon);
+  int16_t top, bot;
+  inkBounds(FONT_CLOCK_S, "0", top, bot);
+  const int16_t yTop = (int16_t)(ORB_TIME_INK_Y - (top + bot) / 2);
+
+  cjkDrawText(s, (int16_t)(ORB_HH_END - wHH), yTop, FONT_CLOCK_S, timeCol, hStr);
+  cjkDrawText(s, (int16_t)(CX - wColon / 2), yTop, FONT_CLOCK_S, O_DIMMER, colon);
+  cjkDrawText(s, ORB_MM_START, yTop, FONT_CLOCK_S, timeCol, mStr);
+
+  if (synced)
+  {
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%d月%d日 %s", n.tm.tm_mon + 1, n.tm.tm_mday,
+             WDAY_CN_SHORT[wdayIdx(n.tm.tm_wday)]);
+    drawCenteredInk(s, FONT_BODY, ORB_DATE_INK_Y, O_DIM, buf);
+  }
+  else
+  {
+    drawSyncHint(s, ORB_HINT_INK_Y, COL_WARN);
+  }
+}
+
+// ============================================================
 // 风格调度 + ClockFace
 // ============================================================
-static void renderStyle(const CjkSurface &s, const ClockNow &n, uint8_t style, bool synced)
+static void renderStyle(const CjkSurface &s, const ClockNow &n, uint8_t style, bool synced,
+                        Battery *bat)
 {
   switch (style)
   {
@@ -834,6 +1241,9 @@ static void renderStyle(const CjkSurface &s, const ClockNow &n, uint8_t style, b
   case 5:
     drawCelestial(s, n, synced);
     break;
+  case 6:
+    drawOrbital(s, n, synced, bat);
+    break;
   case 0:
   default:
     drawMinimal(s, n, synced);
@@ -846,7 +1256,6 @@ void ClockFace::begin(Arduino_GFX *panel, Arduino_Canvas *canvas, Battery *bat)
   _panel = panel;
   _canvas = canvas;
   _bat = bat;
-  (void)_bat;
 
   _surf.fb = (canvas && canvas->getRotation() == 0) ? canvas->getFramebuffer() : nullptr;
   _surf.w = SCREEN_W;
@@ -858,6 +1267,9 @@ void ClockFace::begin(Arduino_GFX *panel, Arduino_Canvas *canvas, Battery *bat)
   _animating = false;
   _animStep = 0;
   _ringDeg = 0.0f;
+  _orbSecSweep = 0.0f;
+  _orbMinSweep = 0.0f;
+  _batRev = 0xFFFFFFFFu;
   _style = 0;
   _lastHour = _lastMin = _lastMday = _lastSec = -1;
 
@@ -895,7 +1307,7 @@ void ClockFace::renderAll()
 
   ClockNow n;
   readNow(n);
-  renderStyle(_surf, n, _style, _synced);
+  renderStyle(_surf, n, _style, _synced, _bat);
   if (_canvas)
     screen::pushAll();
 
@@ -906,6 +1318,11 @@ void ClockFace::renderAll()
   _lastHour = (int8_t)n.tm.tm_hour;
   _lastMday = (int8_t)n.tm.tm_mday;
   _ringDeg = _synced ? ((float)n.tm.tm_sec + (float)n.usec / 1000000.0f) * 6.0f : 0.0f;
+  float progs[3];
+  orbitalProgress(n, _synced, progs);
+  _orbSecSweep = progs[2];
+  _orbMinSweep = progs[1];
+  _batRev = _bat ? _bat->revision() : 0;
 }
 
 void ClockFace::swipe(int8_t dir)
@@ -951,7 +1368,7 @@ void ClockFace::swipe(int8_t dir)
   readNow(n);
   memcpy(_slideOld, _surf.fb, (size_t)SCREEN_W * SCREEN_H * sizeof(uint16_t));
   CjkSurface tmp = {_slideNew, SCREEN_W, SCREEN_H, nullptr};
-  renderStyle(tmp, n, next, _synced);
+  renderStyle(tmp, n, next, _synced, _bat);
 
   _slideDir = dir;
   _toStyle = next;
@@ -1044,6 +1461,55 @@ void ClockFace::updateNeonRing(const ClockNow &n)
   _ringDeg = deg;
 }
 
+// 三环轨道：秒环 30fps 补弧尖；分环每秒补一次弧尖；小时环 / 时间文字随整屏重绘更新
+void ClockFace::updateOrbital(const ClockNow &n)
+{
+  const float secFloat = (float)n.tm.tm_sec + (float)n.usec / 1000000.0f;
+  const float sSweep = secFloat * 6.0f;
+  const float mSweep = (((float)n.tm.tm_min + secFloat / 60.0f) / 60.0f) * 360.0f;
+
+  // 分钟翻篇 / 大幅跳变：下一拍整屏重绘
+  if (sSweep < _orbSecSweep - 1.0f || fabsf(sSweep - _orbSecSweep) > ORB_REDRAW_DEG)
+  {
+    _forceDraw = true;
+    return;
+  }
+
+  // 秒环（r=140）：每帧补弧尖
+  if (fabsf(sSweep - _orbSecSweep) >= 0.005f)
+  {
+    ClockBox box;
+    arcBandBBox(box, fminf(_orbSecSweep, sSweep), fmaxf(_orbSecSweep, sSweep),
+                ORB_RINGS[2].r - 15.0f, ORB_RINGS[2].r + 15.0f, ORB_SEC_PAD_DEG);
+    if (clipBox(box))
+    {
+      paintOrbitalRing(_surf, ORB_RINGS[2], sSweep, box, true);
+      screen::push(box.x0, box.y0, (int16_t)(box.x1 - box.x0 + 1),
+                   (int16_t)(box.y1 - box.y0 + 1));
+    }
+    _orbSecSweep = sSweep;
+  }
+
+  // 分环（r=169）：每秒只推进 0.1°，整数秒变化时补一次弧尖就足够顺滑
+  if (n.tm.tm_sec != _lastSec)
+  {
+    _lastSec = (int8_t)n.tm.tm_sec;
+    if (fabsf(mSweep - _orbMinSweep) >= 0.005f)
+    {
+      ClockBox box;
+      arcBandBBox(box, fminf(_orbMinSweep, mSweep), fmaxf(_orbMinSweep, mSweep),
+                  ORB_RINGS[1].r - 15.0f, ORB_RINGS[1].r + 15.0f, ORB_MIN_PAD_DEG);
+      if (clipBox(box))
+      {
+        paintOrbitalRing(_surf, ORB_RINGS[1], mSweep, box, true);
+        screen::push(box.x0, box.y0, (int16_t)(box.x1 - box.x0 + 1),
+                     (int16_t)(box.y1 - box.y0 + 1));
+      }
+      _orbMinSweep = mSweep;
+    }
+  }
+}
+
 void ClockFace::tick()
 {
   if (!_panel)
@@ -1056,6 +1522,13 @@ void ClockFace::tick()
   }
 
   if (_forceDraw)
+  {
+    renderAll();
+    return;
+  }
+
+  const uint32_t batRev = _bat ? _bat->revision() : 0;
+  if (batRev != _batRev)
   {
     renderAll();
     return;
@@ -1083,6 +1556,22 @@ void ClockFace::tick()
       return;
     _frameMs = nowMs;
     updateNeonRing(n);
+    return;
+  }
+
+  if (_style == 6 && _surf.fb)
+  {
+    // 三环轨道：分钟级变化整屏重绘，其余时间局部补秒环 / 分环弧尖
+    if (minuteChanged)
+    {
+      renderAll();
+      return;
+    }
+    const uint32_t nowMs = millis();
+    if (nowMs - _frameMs < RING_FRAME_MS)
+      return;
+    _frameMs = nowMs;
+    updateOrbital(n);
     return;
   }
 

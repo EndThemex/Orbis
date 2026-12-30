@@ -355,10 +355,9 @@ static void setBase(BloubPose &p)
 // yaw / roll 给 0，两眼同宽、竖直、以屏幕中线左右对称。
 // pitch 留 +4°，把眼位抬到水平中线以上 —— 眼睛正好落在圆心会显得有点呆（像被钉住），
 // 抬一点才像一张脸。4° ≈ 直径的 5%（15px），再大就开始"往上看"了。
-// （下面 poseLook 还在用这三个值当基准。）
+// （下面 poseLook 还在用这两个值当基准。）
 static const float IDLE_YAW = 0.0f;
 static const float IDLE_PITCH = 4.0f;
-static const float IDLE_ROLL = 0.0f;
 
 // ============================================================
 // 表情
@@ -621,8 +620,6 @@ static int16_t s_next[BLOUB_SAMPLES * 4];
 
 void BloubFace::begin(Arduino_GFX *panel, Arduino_Canvas *canvas)
 {
-  _panel = panel;
-  _canvas = canvas;
   _gfx = canvas ? (Arduino_GFX *)canvas : panel;
 
   // 抗锯齿混合要直接写像素，只有 rotation 0 的 canvas 帧缓冲才是连续 RGB565

@@ -168,7 +168,6 @@ static void drawSunShape(const CjkSurface &s, int16_t cx, int16_t cy, float r, u
 void SettingsFace::begin(Arduino_CO5300 *lcd, Arduino_Canvas *canvas)
 {
   _lcd = lcd;
-  _panel = lcd;
   _canvas = canvas;
   _canvasGfx = canvas ? (Arduino_GFX *)canvas : lcd;
 

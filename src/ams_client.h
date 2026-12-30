@@ -36,7 +36,6 @@ enum : uint8_t
 {
   AMS_PLAYER_NAME = 0,
   AMS_PLAYER_PLAYBACK_INFO = 1,
-  AMS_PLAYER_VOLUME = 2,
 };
 
 // Track 属性 ID
@@ -78,9 +77,7 @@ struct MediaInfo
   float rate;           // 播放速率（暂停时为 0）
   uint8_t playState;    // AMS_STATE_*
   uint32_t elapsedAtMs; // 收到 PlaybackInfo 的本地时刻
-  int8_t volume;        // 0-100，-1 表示未知
   bool hasTrack;
-  uint32_t generation;  // 每次内容变化 +1，UI 用它判断要不要重绘
 };
 
 class AmsClient
@@ -101,7 +98,6 @@ public:
   void statusText(char *out, size_t cap) const;   // 出错原因等附加说明，可为空串
 
   void snapshot(MediaInfo &out) const;
-  uint32_t generation() const;
 
   // 依据本地时钟推算当前播放位置（AMS 不需要每秒推送）
   static float elapsedNow(const MediaInfo &info);

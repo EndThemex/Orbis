@@ -7,7 +7,6 @@
 
 #include "board_pins.h"
 #include "cjk_font.h"
-#include "config.h"
 #include "screen.h"
 #include "ui_draw.h"
 

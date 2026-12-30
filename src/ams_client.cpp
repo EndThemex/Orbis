@@ -21,7 +21,6 @@ static const char *AMS_ENTITY_UPDATE_UUID = "2F7CABCE-808D-411F-9A0C-BB92BA96C10
 // ---------------- 共享状态（BLE 任务 <-> 主循环）----------------
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static MediaInfo s_info;
-static uint32_t s_gen = 1;
 
 static volatile bool s_linked = false;
 static volatile bool s_authenticated = false;
@@ -57,8 +56,8 @@ static void setStatus(const char *text)
   portEXIT_CRITICAL(&s_mux);
 }
 
-// 拷贝字符串到定长缓冲，超长时保证不切断 UTF-8；内容没变返回 false
-static bool setText(char *dst, size_t cap, const char *src)
+// 拷贝字符串到定长缓冲，超长时保证不切断 UTF-8；内容没变则跳过写入
+static void setText(char *dst, size_t cap, const char *src)
 {
   size_t n = strlen(src);
   if (n >= cap)
@@ -68,10 +67,9 @@ static bool setText(char *dst, size_t cap, const char *src)
       n--;
   }
   if (strncmp(dst, src, n) == 0 && dst[n] == 0)
-    return false;
+    return;
   memcpy(dst, src, n);
   dst[n] = 0;
-  return true;
 }
 
 static void clearMedia()
@@ -81,9 +79,7 @@ static void clearMedia()
   s_info.duration = s_info.elapsed = s_info.rate = 0;
   s_info.playState = AMS_STATE_PAUSED;
   s_info.elapsedAtMs = 0;
-  s_info.volume = -1;
   s_info.hasTrack = false;
-  s_info.generation = ++s_gen;
   portEXIT_CRITICAL(&s_mux);
 }
 
@@ -155,33 +151,17 @@ static void onEntityUpdate(BLERemoteCharacteristic *, uint8_t *data, size_t len,
                                 : false;
 
   // 数值解析放在临界区外：strtof 不便宜，没必要关中断做
-  int8_t volumePct = 0;
-  const bool haveVolume = (entity == AMS_ENTITY_PLAYER && attr == AMS_PLAYER_VOLUME);
-  if (haveVolume)
-  {
-    const float v = strtof(text, nullptr);
-    volumePct = (int8_t)(v <= 0 ? 0 : (v >= 1 ? 100 : v * 100.0f + 0.5f));
-  }
   float durationVal = 0.0f;
   const bool haveDuration = (entity == AMS_ENTITY_TRACK && attr == AMS_TRACK_DURATION);
   if (haveDuration)
     durationVal = strtof(text, nullptr);
 
-  bool changed = false;
   portENTER_CRITICAL(&s_mux);
   if (entity == AMS_ENTITY_PLAYER)
   {
     if (attr == AMS_PLAYER_NAME)
     {
-      changed = setText(s_info.app, sizeof(s_info.app), text);
-    }
-    else if (attr == AMS_PLAYER_VOLUME && haveVolume)
-    {
-      if (volumePct != s_info.volume)
-      {
-        s_info.volume = volumePct;
-        changed = true;
-      }
+      setText(s_info.app, sizeof(s_info.app), text);
     }
     else if (attr == AMS_PLAYER_PLAYBACK_INFO && havePlayback)
     {
@@ -189,36 +169,28 @@ static void onEntityUpdate(BLERemoteCharacteristic *, uint8_t *data, size_t len,
       s_info.rate = pb.rate;
       s_info.elapsed = pb.elapsed;
       s_info.elapsedAtMs = millis();
-      changed = true;
     }
   }
   else if (entity == AMS_ENTITY_TRACK)
   {
     if (attr == AMS_TRACK_TITLE)
     {
-      changed |= setText(s_info.title, sizeof(s_info.title), text);
+      setText(s_info.title, sizeof(s_info.title), text);
       s_info.hasTrack = (s_info.title[0] != 0);
     }
     else if (attr == AMS_TRACK_ARTIST)
     {
-      changed |= setText(s_info.artist, sizeof(s_info.artist), text);
+      setText(s_info.artist, sizeof(s_info.artist), text);
     }
     else if (attr == AMS_TRACK_ALBUM)
     {
-      changed |= setText(s_info.album, sizeof(s_info.album), text);
+      setText(s_info.album, sizeof(s_info.album), text);
     }
     else if (attr == AMS_TRACK_DURATION && haveDuration)
     {
-      if (durationVal != s_info.duration)
-      {
-        s_info.duration = durationVal;
-        changed = true;
-      }
+      s_info.duration = durationVal;
     }
   }
-
-  if (changed)
-    s_info.generation = ++s_gen;
   portEXIT_CRITICAL(&s_mux);
 }
 
@@ -375,7 +347,7 @@ static bool startAmsClient()
 
   // 登记关注的实体/属性（Entity Update 必须先订阅，否则返回 0xA0）
   const uint8_t player[] = {AMS_ENTITY_PLAYER, AMS_PLAYER_NAME,
-                            AMS_PLAYER_PLAYBACK_INFO, AMS_PLAYER_VOLUME};
+                            AMS_PLAYER_PLAYBACK_INFO};
   const uint8_t queue[] = {AMS_ENTITY_QUEUE, 0 /*Index*/, 1 /*Count*/};
   const uint8_t track[] = {AMS_ENTITY_TRACK, AMS_TRACK_ARTIST, AMS_TRACK_ALBUM,
                            AMS_TRACK_TITLE, AMS_TRACK_DURATION};
@@ -568,8 +540,6 @@ void AmsClient::snapshot(MediaInfo &out) const
     out.hasTrack = false;
   }
 }
-
-uint32_t AmsClient::generation() const { return s_gen; }
 
 float AmsClient::elapsedNow(const MediaInfo &info)
 {

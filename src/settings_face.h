@@ -86,7 +86,6 @@ private:
   int16_t knobX(float pos) const;
   bool stepKnob();
 
-  Arduino_GFX *_panel = nullptr;      // 真实面板（推屏用，基类指针就够）
   Arduino_CO5300 *_lcd = nullptr;     // 同一个对象，改亮度要具体类型
   Arduino_GFX *_canvasGfx = nullptr;  // 实际绘制目标（画布或面板）
   Arduino_Canvas *_canvas = nullptr;

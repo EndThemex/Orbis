@@ -33,7 +33,7 @@ EXTRA_SYMBOLS = "…—–·•♪♫→←↑↓●○■□★☆×÷°±©®�
 
 # 配对码只用数字和空格，单独出一套大字号，避免 5x7 内置字体放大 6 倍的方块锯齿
 NUM_CHARS = "0123456789 "
-# 数字表盘主时间：140px 大号数字 + 冒号 + 减号（未校时占位 "--:--"）
+# 表盘主时间：数字 + 冒号 + 减号（未校时占位 "--:--"）
 CLOCK_CHARS = "0123456789:- "
 # 多风格表盘用的小字库（各自指定字体）：
 #   衬线数字：和纸留白 / 星轨天体主时间
@@ -48,6 +48,19 @@ FORCED_FONTS = {
     "FONT_MONO": (r"C:\Windows\Fonts\consola.ttf", 0),
     "FONT_NEON": (r"C:\Windows\Fonts\segoeuib.ttf", 0),
 }
+
+# 表盘数字用 Bahnschrift（Windows 自带的 DIN 风格可变字体），wght=500 给三环轨道。
+# 字体文件缺失时退回微软雅黑（只是少一点 DIN 味，不会影响生成）。
+BAHNSCHRIFT = r"C:\Windows\Fonts\bahnschrift.ttf"
+DIGIT_FALLBACK = (r"C:\Windows\Fonts\msyh.ttc", 0, 0)
+
+
+def digit_font(wght):
+    """返回表盘数字用的 (path, index, wght)；Bahnschrift 不存在时退回雅黑常规。"""
+    if os.path.exists(BAHNSCHRIFT):
+        return (BAHNSCHRIFT, 0, wght)
+    print(f"未找到 {BAHNSCHRIFT}，表盘数字退回微软雅黑")
+    return DIGIT_FALLBACK
 
 
 def build_charset():
@@ -111,15 +124,31 @@ def quantize(crop):
     return packed.tobytes()
 
 
+def load_font(path, index, size, wght=0):
+    """带缓存的 ImageFont 加载；wght > 0 时按可变字体的 wght 轴设字重。"""
+    key = (path, index, size, wght)
+    if key not in FONT_CACHE:
+        font = ImageFont.truetype(path, size, index=index)
+        if wght:
+            try:
+                font.set_variation_by_axes([wght])
+            except Exception as exc:
+                print(f"字体 {path} 不支持可变字重 {wght}: {exc}")
+        FONT_CACHE[key] = font
+    return FONT_CACHE[key]
+
+
 def render_glyph(ch, size, cache, forced=None):
     """返回 (w, h, xoff, yoff, adv, bytes) —— 以行顶为原点。"""
     cp = ord(ch)
     if cp in cache:
         return cache[cp]
 
-    path, index = None, 0
+    path, index, wght = None, 0, 0
     if forced is not None:
-        path, index = forced
+        path, index = forced[0], forced[1]
+        if len(forced) > 2:
+            wght = forced[2]
     else:
         # 逐字选择字体：优先雅黑，缺字再退到日文字体
         for p, i, cmap in CMAPS:
@@ -131,10 +160,7 @@ def render_glyph(ch, size, cache, forced=None):
         cache[cp] = None
         return None
 
-    key = (path, index, size)
-    if key not in FONT_CACHE:
-        FONT_CACHE[key] = ImageFont.truetype(path, size, index=index)
-    font = FONT_CACHE[key]
+    font = load_font(path, index, size, wght)
 
     canvas = Image.new("L", (size * 2, size * 2), 0)
     ImageDraw.Draw(canvas).text((size // 2, size // 2), ch, font=font, fill=255)
@@ -156,10 +182,12 @@ def render_glyph(ch, size, cache, forced=None):
 
 def emit(font_symbol, name, size, chars, out_path, forced=None):
     if forced is not None:
-        metric_path, metric_index = forced
+        metric_path, metric_index = forced[0], forced[1]
+        metric_wght = forced[2] if len(forced) > 2 else 0
+        ascent, descent = load_font(metric_path, metric_index, size, metric_wght).getmetrics()
     else:
         metric_path, metric_index = (CMAPS[0][0], CMAPS[0][1]) if CMAPS else ("", 0)
-    ascent, descent = ImageFont.truetype(metric_path, size, index=metric_index).getmetrics()
+        ascent, descent = ImageFont.truetype(metric_path, size, index=metric_index).getmetrics()
     glyphs = []
     blob = bytearray()
     cache = {}
@@ -204,7 +232,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out-dir", default="src")
     ap.add_argument("--limit", type=int, default=0)
-    ap.add_argument("--only", default="", help="只生成指定字库（符号名或文件名），如 FONT_CLOCK")
+    ap.add_argument("--only", default="", help="只生成指定字库（符号名或文件名），如 FONT_CLOCK_S")
     args = ap.parse_args()
 
     # 全字库只有 CJK 那几套需要，数字字库用固定小字符集 —— 只生成数字字库时
@@ -213,7 +241,8 @@ def main():
         ("FONT_TITLE", "font_title_30", 30, "font_title_30.cpp", "full", None),
         ("FONT_BODY", "font_body_22", 22, "font_body_22.cpp", "full", None),
         ("FONT_NUM", "font_num_52", 52, "font_num_52.cpp", set(NUM_CHARS), None),
-        ("FONT_CLOCK", "font_clock_140", 140, "font_clock_140.cpp", set(CLOCK_CHARS), None),
+        ("FONT_CLOCK_S", "font_clock_82", 82, "font_clock_82.cpp", set(CLOCK_CHARS),
+         digit_font(500)),
         ("FONT_SERIF", "font_serif_128", 128, "font_serif_128.cpp", set(SERIF_CHARS),
          FORCED_FONTS["FONT_SERIF"]),
         ("FONT_MONO", "font_mono_18", 18, "font_mono_18.cpp", set(MONO_CHARS),

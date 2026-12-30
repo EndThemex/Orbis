@@ -105,9 +105,7 @@ private:
   // 翻页时图标每帧都换位置，实时算一遍抗锯齿圆太贵（见 drawAppPage 的注释）
   void renderTileSprite(int16_t appIndex);
 
-  Arduino_GFX *_panel = nullptr;      // 真实面板（局部推屏用）
   Arduino_GFX *_canvasGfx = nullptr;  // 实际绘制目标（画布或面板）
-  Arduino_Canvas *_canvas = nullptr;
   CjkSurface _surf = {nullptr, 0, 0, nullptr};
 
   Battery *_bat = nullptr;
