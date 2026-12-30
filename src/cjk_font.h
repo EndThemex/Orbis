@@ -52,6 +52,15 @@ extern const CjkFont FONT_CLOCK_S; // 82px 三环轨道主时间
 extern const CjkFont FONT_SERIF; // 128px 衬线数字（和纸留白 / 星轨天体主时间）
 extern const CjkFont FONT_MONO;  // 18px 等宽拉丁（绿磷终端 / 小标签）
 extern const CjkFont FONT_NEON;  // 124px 粗体数字（霓虹数字主时间）
+extern const CjkFont FONT_BRUSH; // 150px 毛笔书法（和纸留白背景水印「光阴」）
+extern const CjkFont FONT_AC_TIME;  // 88px 粗体数字（动森小岛木牌时间）
+extern const CjkFont FONT_AC_BODY;  // 22px 粗体中文（动森小岛日期牌）
+extern const CjkFont FONT_AC_SMALL; // 17px 粗体数字（动森小岛电量百分比）
+extern const CjkFont FONT_EVA;      // 110px 粗体 DIN（EVA 终端大字时间）
+extern const CjkFont FONT_EVA_TINY; // 13px 等宽拉丁（EVA 终端微型标签）
+extern const CjkFont FONT_DIN_112;  // 112px 粗体 DIN（翻页钟 / 包豪斯时间）
+extern const CjkFont FONT_DIN_30;   // 30px 粗体 DIN（翻页钟秒牌）
+extern const CjkFont FONT_BH_LABEL; // 17px 粗体 DIN（包豪斯日期牌 / 电量）
 
 // UTF-8 解码：返回当前码位并把 s 前移；非法字节按 1 字节跳过
 uint32_t cjkNextCodepoint(const char *&s);

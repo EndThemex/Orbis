@@ -39,6 +39,7 @@ CLOCK_CHARS = "0123456789:- "
 #   衬线数字：和纸留白 / 星轨天体主时间
 #   等宽拉丁：绿磷终端 / 各风格的小标签（含中点 ·）
 #   粗体数字：霓虹数字主时间
+#   毛笔书法：和纸留白背景水印「光阴」（见下方 BRUSH_CHARS）
 SERIF_CHARS = CLOCK_CHARS
 MONO_CHARS = "".join(chr(c) for c in range(0x20, 0x7F)) + "·"
 NEON_CHARS = CLOCK_CHARS
@@ -47,12 +48,36 @@ FORCED_FONTS = {
     "FONT_SERIF": (r"C:\Windows\Fonts\georgia.ttf", 0),
     "FONT_MONO": (r"C:\Windows\Fonts\consola.ttf", 0),
     "FONT_NEON": (r"C:\Windows\Fonts\segoeuib.ttf", 0),
+    "FONT_EVA_TINY": (r"C:\Windows\Fonts\consola.ttf", 0),
+    "FONT_AC_BOLD": (r"C:\Windows\Fonts\msyhbd.ttc", 0),
 }
+
+# 动森小岛（雅黑粗体近似模拟页的圆体/雅黑粗体）与包豪斯日期牌用的小字库
+AC_BODY_CHARS = "0123456789 月日周一二三四五六"
+AC_SMALL_CHARS = "0123456789%"
+EVA_TINY_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ. "
+BH_LABEL_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ·%:-"
 
 # 表盘数字用 Bahnschrift（Windows 自带的 DIN 风格可变字体），wght=500 给三环轨道。
 # 字体文件缺失时退回微软雅黑（只是少一点 DIN 味，不会影响生成）。
 BAHNSCHRIFT = r"C:\Windows\Fonts\bahnschrift.ttf"
 DIGIT_FALLBACK = (r"C:\Windows\Fonts\msyh.ttc", 0, 0)
+
+# 和纸留白背景「光阴」：毛笔书法体。优先仓库内自带的开源毛笔楷书 Ma Shan Zheng（OFL），
+# 缺失时退回 Windows 自带的楷体 KaiTi（同样有毛笔笔意）。
+BRUSH_CHARS = "光阴"
+BRUSH_CANDIDATES = [
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts", "MaShanZheng-Regular.ttf"),
+    r"C:\Windows\Fonts\simkai.ttf",
+]
+
+
+def brush_font():
+    """返回毛笔字用的 (path, index)；都缺失时直接报错（该字库必须存在才能生成）。"""
+    for p in BRUSH_CANDIDATES:
+        if os.path.exists(p):
+            return (p, 0)
+    raise SystemExit(f"未找到毛笔字体，候选：{BRUSH_CANDIDATES}")
 
 
 def digit_font(wght):
@@ -249,6 +274,25 @@ def main():
          FORCED_FONTS["FONT_MONO"]),
         ("FONT_NEON", "font_neon_124", 124, "font_neon_124.cpp", set(NEON_CHARS),
          FORCED_FONTS["FONT_NEON"]),
+        ("FONT_BRUSH", "font_brush_150", 150, "font_brush_150.cpp", set(BRUSH_CHARS),
+         brush_font()),
+        # 新增表盘（动森小岛 / EVA 终端 / 复古翻页钟 / 包豪斯几何）
+        ("FONT_AC_TIME", "font_ac_88", 88, "font_ac_88.cpp", set(CLOCK_CHARS),
+         FORCED_FONTS["FONT_AC_BOLD"]),
+        ("FONT_AC_BODY", "font_ac_22", 22, "font_ac_22.cpp", set(AC_BODY_CHARS),
+         FORCED_FONTS["FONT_AC_BOLD"]),
+        ("FONT_AC_SMALL", "font_ac_17", 17, "font_ac_17.cpp", set(AC_SMALL_CHARS),
+         FORCED_FONTS["FONT_AC_BOLD"]),
+        ("FONT_EVA", "font_eva_110", 110, "font_eva_110.cpp", set(CLOCK_CHARS),
+         digit_font(700)),
+        ("FONT_EVA_TINY", "font_eva_tiny_13", 13, "font_eva_tiny_13.cpp",
+         set(EVA_TINY_CHARS), FORCED_FONTS["FONT_EVA_TINY"]),
+        ("FONT_DIN_112", "font_din_112", 112, "font_din_112.cpp", set(CLOCK_CHARS),
+         digit_font(700)),
+        ("FONT_DIN_30", "font_din_30", 30, "font_din_30.cpp", set(CLOCK_CHARS),
+         digit_font(700)),
+        ("FONT_BH_LABEL", "font_bh_17", 17, "font_bh_17.cpp", set(BH_LABEL_CHARS),
+         digit_font(700)),
     ]
     if args.only:
         jobs = [j for j in jobs if args.only in (j[0], j[1])]

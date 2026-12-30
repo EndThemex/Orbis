@@ -1,0 +1,2287 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orbis 时钟表盘 · 布局预览</title>
+<style>
+@font-face{
+  font-family:'ZenBrush';
+  src:url('tools/fonts/MaShanZheng-Regular.ttf') format('truetype');
+  font-display:swap;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{
+  overflow:hidden;
+  color:#e8ecf5;
+  background:
+    radial-gradient(1100px 640px at 18% -12%, #17223e 0%, rgba(23,34,62,0) 62%),
+    radial-gradient(900px 620px at 102% 108%, #1c1228 0%, rgba(28,18,40,0) 58%),
+    #07080c;
+  font-family:"Segoe UI","Microsoft YaHei",system-ui,-apple-system,sans-serif;
+  -webkit-font-smoothing:antialiased;
+}
+.wrap{max-width:1180px;height:100vh;margin:0 auto;padding:14px 20px 12px;display:flex;flex-direction:column;justify-content:center;gap:10px}
+header{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;flex:0 0 auto}
+h1{margin:0;font-size:17px;font-weight:600;letter-spacing:.05em}
+h1 small{margin-left:10px;font-size:11.5px;font-weight:400;color:#8b95ab;letter-spacing:.08em}
+.badge{font-size:11.5px;color:#9aa5bc;border:1px solid rgba(255,255,255,.09);background:rgba(255,255,255,.03);padding:4px 10px;border-radius:999px;white-space:nowrap}
+main{flex:0 1 auto;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:20px;align-items:start}
+.stage{min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px}
+.stageTop{display:flex;align-items:center;justify-content:center;gap:10px;width:100%;min-height:0}
+.nav{width:38px;height:38px;flex:0 0 38px;border-radius:50%;border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.04);color:#dfe6f3;font-size:20px;line-height:1;cursor:pointer;transition:.15s}
+.nav:hover{background:rgba(255,255,255,.1)}
+.device{position:relative;width:min(466px,calc(100vw - 520px),calc(100vh - 262px));aspect-ratio:1;border-radius:50%;padding:10px;flex:0 0 auto;
+  background:conic-gradient(from 205deg,#2c313e,#0b0d12 26%,#3c4558 52%,#0b0d12 76%,#2c313e);
+  box-shadow:0 24px 64px rgba(0,0,0,.72),0 0 0 1px rgba(255,255,255,.05);}
+.device::after{content:"";position:absolute;inset:8px;border-radius:50%;pointer-events:none;
+  box-shadow:inset 0 0 0 2px #030408, inset 0 0 26px rgba(0,0,0,.85);}
+.screen{width:100%;height:100%;border-radius:50%;overflow:hidden;background:#000;cursor:grab;touch-action:pan-y;user-select:none;position:relative}
+.screen:active{cursor:grabbing}
+.screen canvas{display:block;width:100%;height:100%}
+.caption{display:flex;flex-direction:column;align-items:center;gap:2px;padding:0 8px;text-align:center}
+.caption .name{font-size:14px;letter-spacing:.03em}
+.caption .name b{color:#00d6ff;font-weight:600;margin-right:8px;font-variant-numeric:tabular-nums}
+.caption .desc{font-size:11.5px;line-height:1.4;color:#8b95ab}
+.panel{min-height:0;display:grid;grid-template-columns:1fr 1fr;gap:8px;align-content:start}
+.card{background:linear-gradient(180deg,rgba(255,255,255,.045),rgba(255,255,255,.02));border:1px solid rgba(255,255,255,.08);border-radius:12px;padding:10px 12px 9px}
+.card:nth-child(1){grid-column:1/-1}
+.card:nth-child(2){grid-column:1;grid-row:2}
+.card:nth-child(4){grid-column:1;grid-row:3}
+.card:nth-child(3){grid-column:2;grid-row:2 / span 2}
+.card .label{font-size:10.5px;letter-spacing:.12em;color:#7f8aa2;text-transform:uppercase;margin-bottom:7px}
+.chips{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}
+.chip{display:flex;align-items:center;gap:4px;width:100%;min-width:0;padding:6px 5px;border-radius:8px;border:1px solid transparent;background:rgba(255,255,255,.03);color:#cfd7e6;font-size:11.5px;cursor:pointer;text-align:left;transition:.14s}
+.chip:hover{background:rgba(255,255,255,.07)}
+.chip .idx{font-size:10px;color:#6f7a92;font-variant-numeric:tabular-nums;width:14px;flex:0 0 14px}
+.chip span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chip.on{background:rgba(0,214,255,.1);border-color:rgba(0,214,255,.42);color:#fff}
+.chip.on .idx{color:#00d6ff}
+.seg{display:flex;background:rgba(0,0,0,.3);border:1px solid rgba(255,255,255,.07);border-radius:8px;padding:3px;gap:3px}
+.seg button{flex:1;padding:6px 5px;border:0;border-radius:6px;background:transparent;color:#9aa5bc;font-size:12px;white-space:nowrap;cursor:pointer;transition:.14s}
+.seg button.on{background:rgba(0,214,255,.14);color:#eaf9ff;box-shadow:inset 0 0 0 1px rgba(0,214,255,.32)}
+.check{display:flex;align-items:center;gap:7px;font-size:12.5px;color:#cfd7e6;margin:1px 0 6px;cursor:pointer}
+.check input{accent-color:#00d6ff;width:14px;height:14px}
+.slider-row{display:flex;align-items:center;gap:8px}
+.slider-row input[type=range]{flex:1;accent-color:#00d6ff;min-width:0}
+.slider-row span{font-size:11.5px;color:#9aa5bc;width:34px;text-align:right;font-variant-numeric:tabular-nums}
+#manualRow{margin-top:8px}
+#manualRow input[type=time]{width:100%;padding:6px 8px;border-radius:7px;border:1px solid rgba(255,255,255,.1);background:rgba(0,0,0,.35);color:#e8ecf5;font-size:12px;color-scheme:dark;font-variant-numeric:tabular-nums}
+.note{font-size:10.5px;color:#6f7a92;line-height:1.45;margin-top:7px}
+.gallery{flex:0 0 auto}
+.gallery-head{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:6px}
+.gallery-head .t{font-size:11px;letter-spacing:.14em;color:#7f8aa2;text-transform:uppercase}
+.gallery-head .s{font-size:11px;color:#6f7a92}
+.grid{display:grid;grid-template-columns:repeat(11,minmax(0,1fr));gap:8px}
+.thumb{display:flex;flex-direction:column;align-items:center;gap:5px;padding:0;border:0;background:none;cursor:pointer;transition:.16s;color:#9aa5bc;font-family:inherit}
+.thumb:hover{transform:translateY(-2px);color:#e8ecf5}
+.thumb.on{color:#00d6ff}
+.thumb-screen{width:72px;height:72px;border-radius:50%;overflow:hidden;background:#000;box-shadow:0 0 0 1px rgba(255,255,255,.1),0 6px 14px rgba(0,0,0,.5);transition:.16s}
+.thumb:hover .thumb-screen{box-shadow:0 0 0 1px rgba(255,255,255,.2),0 8px 18px rgba(0,0,0,.55)}
+.thumb.on .thumb-screen{box-shadow:0 0 0 2px #00d6ff,0 0 0 5px rgba(0,214,255,.18),0 8px 18px rgba(0,0,0,.5)}
+.thumb-screen canvas{display:block;width:100%;height:100%}
+.thumb-name{font-size:12px;white-space:nowrap}
+.thumb.on .thumb-name{font-weight:600}
+.foot{flex:0 0 auto;font-size:11px;color:#6f7a92;line-height:1.4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media (max-width:960px){
+  html,body{height:auto;overflow:auto}
+  body{min-height:100vh}
+  .wrap{height:auto;min-height:100vh;gap:14px}
+  main{grid-template-columns:1fr}
+  .device{width:min(466px,72vw)}
+  .panel{max-width:560px;width:100%;margin:0 auto}
+  .grid{grid-template-columns:repeat(4,minmax(0,1fr))}
+  .thumb-screen{width:88px;height:88px}
+  .foot{white-space:normal}
+}
+@media (max-width:560px){
+  .grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .nav{display:none}
+  .panel{grid-template-columns:1fr}
+  .card:nth-child(n){grid-column:1;grid-row:auto}
+  .chips{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>ORBIS 时钟表盘<small>布局预览 · 466 × 466 圆屏</small></h1>
+    <span class="badge">11 套风格 · 左右滑动切换</span>
+  </header>
+
+  <main>
+    <section class="stage">
+      <div class="stageTop">
+        <button class="nav" id="prevBtn" aria-label="上一个风格">‹</button>
+        <div class="device">
+          <div class="screen" id="screen">
+            <canvas id="mainCanvas"></canvas>
+          </div>
+        </div>
+        <button class="nav" id="nextBtn" aria-label="下一个风格">›</button>
+      </div>
+      <div class="caption">
+        <div class="name"><b id="styleIdx">9 / 11</b><span id="styleName">EVA 终端</span></div>
+        <div class="desc" id="styleDesc"></div>
+      </div>
+    </section>
+
+    <aside class="panel">
+      <div class="card">
+        <div class="label">表盘风格</div>
+        <div class="chips" id="styleChips"></div>
+      </div>
+
+      <div class="card">
+        <div class="label">校时状态</div>
+        <div class="seg" id="syncSeg">
+          <button data-v="1" class="on">已校时</button>
+          <button data-v="0">等待校时</button>
+        </div>
+        <div class="note">未校时：显示占位数字 / 空环 + 琥珀色「等待校时」提示。</div>
+      </div>
+
+      <div class="card">
+        <div class="label">电池（11 种风格均显示）</div>
+        <label class="check"><input type="checkbox" id="batPresent" checked> 有电池</label>
+        <label class="check"><input type="checkbox" id="batPlugged"> 充电中</label>
+        <div class="slider-row">
+          <input type="range" id="batPct" min="0" max="100" value="76">
+          <span id="batPctVal">76%</span>
+        </div>
+        <div class="note">常态 = 风格主文字色 / 充电 = 风格强调色 + 闪电 / ≤15% 低电警告色 / 无电池 = 暗色描边图标。</div>
+      </div>
+
+      <div class="card">
+        <div class="label">时间</div>
+        <div class="seg" id="timeSeg">
+          <button data-v="live" class="on">实时</button>
+          <button data-v="manual">手动</button>
+        </div>
+        <div id="manualRow" hidden>
+          <input type="time" id="manualTime" step="1" value="10:09:30">
+        </div>
+        <div class="note">手动模式从设定时刻起继续走秒，方便查看任意时间的布局。</div>
+      </div>
+    </aside>
+  </main>
+
+  <section class="gallery">
+    <div class="gallery-head">
+      <span class="t">全部风格</span>
+      <span class="s">点击缩略图切换</span>
+    </div>
+    <div class="grid" id="gallery"></div>
+  </section>
+
+  <div class="foot">
+    按 src/clock_face.cpp 的 466×466 逻辑坐标 1:1 还原（含 UI_RGB565 量化色、1/16 覆盖率抗锯齿几何、2bpp 字模的墨迹居中规则）；
+    字体用系统字体近似：微软雅黑 / 幼圆 / Georgia / Consolas / Segoe UI Bold / Bahnschrift 500 / Bold。滑屏切换沿用固件的 5 帧 easeOutQuad 节奏。
+  </div>
+</div>
+
+<script>
+(() => {
+'use strict';
+
+const W = 466, H = 466, CX = 233, CY = 233;
+const DEG = Math.PI / 180;
+
+/* ==================== RGB565 颜色工具（与 ui_draw.h / cjk_font.cpp 一致） ==================== */
+const P = (r, g, b) => (((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+const css = (c) => {
+  const r5 = (c >> 11) & 31, g6 = (c >> 5) & 63, b5 = c & 31;
+  return `rgb(${(r5 << 3) | (r5 >> 2)},${(g6 << 2) | (g6 >> 4)},${(b5 << 3) | (b5 >> 2)})`;
+};
+const dim = (c, t) => {
+  const r = Math.floor(((c >> 11) & 31) * t / 16);
+  const g = Math.floor(((c >> 5) & 63) * t / 16);
+  const b = Math.floor((c & 31) * t / 16);
+  return (r << 11) | (g << 5) | b;
+};
+const unpack565 = (c) => {
+  const r5 = (c >> 11) & 31, g6 = (c >> 5) & 63, b5 = c & 31;
+  return [(r5 << 3) | (r5 >> 2), (g6 << 2) | (g6 >> 4), (b5 << 3) | (b5 >> 2)];
+};
+// 两个 RGB565 颜色按 t（0..1）线性混合（渐变取色用）
+const lerp565 = (a, b, t) => {
+  const ar = (a >> 11) & 31, ag = (a >> 5) & 63, ab = a & 31;
+  const br = (b >> 11) & 31, bg = (b >> 5) & 63, bb = b & 31;
+  const rr = Math.round(ar + (br - ar) * t);
+  const gg = Math.round(ag + (bg - ag) * t);
+  const bl = Math.round(ab + (bb - ab) * t);
+  return ((rr << 11) | (gg << 5) | bl) & 0xFFFF;
+};
+const mix = (dst, src, cov) => {
+  if (cov >= 16) return src;
+  if (cov <= 0) return dst;
+  const inv = 16 - cov;
+  const rb = ((((src & 0xF81F) * cov) + ((dst & 0xF81F) * inv)) >> 4) & 0xF81F;
+  const g = ((((src & 0x07E0) * cov) + ((dst & 0x07E0) * inv)) >> 4) & 0x07E0;
+  return rb | g;
+};
+
+/* ==================== 配色（对应 clock_face.cpp） ==================== */
+const COL_WARN = P(255, 176, 32);
+
+// 0 极简指针
+const M_BG = P(10, 12, 16), M_RIM = P(35, 40, 51), M_TEXT = P(232, 238, 248), M_TICK = P(58, 67, 86),
+      M_DIM = P(176, 188, 208), M_ACCENT = P(255, 122, 61), M_BRAND = P(104, 116, 136);
+
+// 1 霓虹数字
+const N_BG = P(5, 4, 15), N_GRID = P(36, 28, 92), N_RING_BASE = P(27, 36, 68), N_CYAN = P(0, 229, 255),
+      N_PURPLE = P(138, 107, 255), N_MAGENTA = P(255, 43, 214), N_TOP = P(143, 159, 224), N_BOTTOM = P(169, 180, 232);
+
+// 2 琥珀仪表
+const K_BG = P(12, 12, 10), K_BEZEL = P(46, 46, 38), K_HAIR = P(67, 67, 47), K_TRACK = P(38, 38, 31),
+      K_AMBER = P(255, 176, 32), K_TICKMIN = P(107, 106, 82), K_NUM = P(226, 199, 147), K_HAND = P(233, 228, 212),
+      K_WIN_BG = P(8, 9, 10), K_WIN_LINE = P(58, 58, 44), K_LABEL = P(138, 134, 114), K_HUB_BG = P(28, 28, 23);
+
+// 3 和纸留白
+const Z_PAPER = P(242, 237, 224), Z_INK = P(28, 27, 23), Z_RIM = P(169, 165, 154), Z_MARK = P(108, 104, 93),
+      Z_MARK_MIN = P(181, 176, 162), Z_TOP = P(122, 114, 99), Z_SUB = P(69, 64, 54), Z_SIDE = P(154, 145, 126),
+      Z_RED = P(191, 59, 37), Z_SEAL_TXT = P(245, 239, 227), Z_RULE = P(179, 173, 160),
+      Z_WATER = P(214, 207, 187); // 背景毛笔水印「光阴」（淡墨）
+
+// 4 绿磷终端
+const T_BG = P(4, 17, 10), T_GREEN = P(57, 255, 136), T_DIM = P(47, 155, 98), T_GHOST = P(14, 51, 32),
+      T_GLOW = P(15, 64, 38), T_RIM = P(31, 107, 69);
+
+// 5 星轨天体
+const C_BG = P(7, 16, 33), C_ORBIT = P(28, 47, 82), C_RING_BASE = P(27, 44, 74), C_GOLD = P(255, 226, 166),
+      C_GOLD_DIM = P(255, 210, 122), C_MOON = P(242, 234, 214), C_TEXT = P(242, 234, 214), C_LABEL = P(127, 147, 184),
+      C_DATE = P(169, 184, 212), C_MOON_RING = P(43, 63, 102), C_STAR = P(223, 232, 255);
+
+// 6 三环轨道
+const O_RIM = P(48, 56, 74), O_TEXT = P(232, 238, 248), O_DIM = P(176, 188, 208), O_DIMMER = P(104, 116, 136),
+      O_ACCENT = P(0, 214, 255);
+
+/* ==================== 字体（对应 gen_font.py 的生成源） ==================== */
+const F_MONO  = '18px Consolas, "Courier New", monospace';
+const F_BODY  = '22px "Microsoft YaHei", "PingFang SC", "Noto Sans SC", sans-serif';
+const F_TITLE = '30px "Microsoft YaHei", "PingFang SC", "Noto Sans SC", sans-serif';
+const F_SERIF = '128px Georgia, "Times New Roman", serif';
+const F_NEON  = 'bold 124px "Segoe UI", Arial, sans-serif';
+const F_CLOCK = '500 82px Bahnschrift, "DIN Alternate", "Segoe UI", sans-serif';
+// 毛笔书法「光阴」水印：优先仓库内 Ma Shan Zheng（@font-face），缺失时退回系统楷体
+const F_BRUSH = '150px ZenBrush, KaiTi, "Kaiti SC", STKaiti, serif';
+
+const WDAY_CN_FULL  = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+const WDAY_CN_SHORT = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+const WDAY_EN = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
+const MON_EN  = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+
+const pad2 = (v) => String(v).padStart(2, '0');
+
+/* ==================== 几何绘制（Canvas 2D 原生抗锯齿近似 1/16 覆盖率） ==================== */
+function fillBg(ctx, c) {
+  ctx.fillStyle = css(c);
+  ctx.fillRect(0, 0, W, H);
+}
+function fillRect(ctx, x, y, w, h, c) {
+  ctx.fillStyle = css(c);
+  ctx.fillRect(x, y, w, h);
+}
+function fillDisc(ctx, cx, cy, r, c) {
+  if (r <= 0) return;
+  ctx.fillStyle = css(c);
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.fill();
+}
+function strokeCircle(ctx, cx, cy, r, w, c) {
+  ctx.strokeStyle = css(c);
+  ctx.lineWidth = w;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.stroke();
+}
+function strokeLine(ctx, x0, y0, x1, y1, w, c) {
+  ctx.strokeStyle = css(c);
+  ctx.lineWidth = w;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(x0, y0);
+  ctx.lineTo(x1, y1);
+  ctx.stroke();
+  ctx.lineCap = 'butt';
+}
+// 圆弧：0° 在 12 点，顺时针为正，两端平头
+function strokeArc(ctx, cx, cy, r, w, startDeg, sweepDeg, c) {
+  if (w <= 0 || sweepDeg <= 0) return;
+  if (sweepDeg > 360) sweepDeg = 360;
+  const s = (startDeg - 90) * DEG;
+  ctx.strokeStyle = css(c);
+  ctx.lineWidth = w;
+  ctx.lineCap = 'butt';
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, s, s + sweepDeg * DEG);
+  ctx.stroke();
+}
+function rrPath(ctx, x, y, w, h, r) {
+  r = Math.max(0, Math.min(r, w / 2, h / 2));
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+function fillRoundRect(ctx, cx, cy, hw, hh, r, c) {
+  rrPath(ctx, cx - hw, cy - hh, hw * 2, hh * 2, Math.min(r, hw, hh));
+  ctx.fillStyle = css(c);
+  ctx.fill();
+}
+function strokeRoundRect(ctx, cx, cy, hw, hh, r, width, c) {
+  const half = width / 2, ohw = hw + half, ohh = hh + half;
+  rrPath(ctx, cx - ohw, cy - ohh, ohw * 2, ohh * 2, r + half);
+  ctx.strokeStyle = css(c);
+  ctx.lineWidth = width;
+  ctx.stroke();
+}
+
+/* ==================== 文本绘制（复刻 cjkDrawText 的墨迹居中 / 字距规则） ==================== */
+function textW(ctx, font, text) {
+  ctx.font = font;
+  return ctx.measureText(text).width;
+}
+function inkBounds(ctx, font, text) {
+  ctx.font = font;
+  const m = ctx.measureText(text);
+  return { top: -(m.actualBoundingBoxAscent || 0), bot: (m.actualBoundingBoxDescent || 0) };
+}
+function setText(ctx, font, color) {
+  ctx.font = font;
+  ctx.fillStyle = css(color);
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+}
+// 横向居中 + 按墨迹中心对齐 inkY
+function drawCenteredInk(ctx, font, inkY, color, text) {
+  const b = inkBounds(ctx, font, text), w = textW(ctx, font, text);
+  setText(ctx, font, color);
+  ctx.fillText(text, Math.round((W - w) / 2), inkY - (b.top + b.bot) / 2);
+}
+// 指定水平中心 cx 的墨迹居中
+function drawCenteredInkAt(ctx, font, cx, inkY, color, text) {
+  const b = inkBounds(ctx, font, text), w = textW(ctx, font, text);
+  setText(ctx, font, color);
+  ctx.fillText(text, Math.round(cx - w / 2), inkY - (b.top + b.bot) / 2);
+}
+// 数字专用：按「0-9 整体墨迹」定垂直中心
+function drawCenteredInkDigits(ctx, font, cx, inkY, color, text) {
+  const b = inkBounds(ctx, font, '0123456789'), w = textW(ctx, font, text);
+  setText(ctx, font, color);
+  ctx.fillText(text, Math.round(cx - w / 2), inkY - (b.top + b.bot) / 2);
+}
+// 带字距文本的总宽度（count 个字形 + count-1 个字距）
+function trackedWidth(ctx, font, text, tracking) {
+  ctx.font = font;
+  const chars = Array.from(text);
+  if (!chars.length) return 0;
+  let total = 0;
+  for (const ch of chars) total += ctx.measureText(ch).width;
+  return total + (chars.length - 1) * tracking;
+}
+// 按统一 yTop 逐字画（带字距）：多色拼行时保持同一基线
+function drawGlyphsAt(ctx, font, x, yTop, color, text, tracking) {
+  ctx.font = font;
+  ctx.fillStyle = css(color);
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  let pen = x;
+  for (const ch of Array.from(text)) {
+    ctx.fillText(ch, pen, yTop);
+    pen += ctx.measureText(ch).width + tracking;
+  }
+}
+// 带字距拉丁标签：从左端 xLeft 起画，inkY 为整串墨迹中心
+function drawTrackedLeft(ctx, font, xLeft, inkY, color, text, tracking) {
+  ctx.font = font;
+  let top = 0, bot = 0, first = true;
+  for (const ch of Array.from(text)) {
+    const m = ctx.measureText(ch);
+    const a = m.actualBoundingBoxAscent || 0, d = m.actualBoundingBoxDescent || 0;
+    if (a || d) {
+      const t = -a, b = d;
+      if (first) { top = t; bot = b; first = false; }
+      else { if (t < top) top = t; if (b > bot) bot = b; }
+    }
+  }
+  if (first) return;
+  drawGlyphsAt(ctx, font, xLeft, inkY - (top + bot) / 2, color, text, tracking);
+}
+// 带字距的居中拉丁标签
+function drawTracked(ctx, font, centerX, inkY, color, text, tracking) {
+  const total = trackedWidth(ctx, font, text, tracking);
+  drawTrackedLeft(ctx, font, centerX - total / 2, inkY, color, text, tracking);
+}
+// 未校时：琥珀圆点 +「等待校时」
+function drawSyncHint(ctx, inkY, color) {
+  const label = '等待校时';
+  const b = inkBounds(ctx, F_BODY, label), w = textW(ctx, F_BODY, label);
+  const x = Math.round(CX - w / 2);
+  setText(ctx, F_BODY, color);
+  ctx.fillText(label, x, inkY - (b.top + b.bot) / 2);
+  fillDisc(ctx, x - 13, inkY, 4, color);
+}
+// 从圆心出发的指针：tail 向反方向延伸，tip 向前延伸
+function drawHand(ctx, angRad, tail, len, width, color) {
+  const sn = Math.sin(angRad), cs = Math.cos(angRad);
+  strokeLine(ctx, CX - sn * tail, CY + cs * tail, CX + sn * len, CY - cs * len, width, color);
+}
+
+/* ==================== 电量显示（7 种风格共用） ==================== */
+function readBatt(bat) {
+  return {
+    present: !!(bat && bat.present),
+    plugged: !!(bat && bat.present && bat.plugged),
+    pct: bat && bat.present ? bat.percent : -1
+  };
+}
+function battColor(b, normal, charging, low, absent) {
+  if (!b.present) return absent;
+  if (b.plugged) return charging;
+  if (b.pct >= 0 && b.pct <= 15) return low;
+  return normal;
+}
+// 充电闪电（两枚三角拼成，k 为缩放系数；原始高 14 / 宽 8）
+function drawBattBolt(ctx, cx, cy, k, color) {
+  ctx.fillStyle = css(color);
+  ctx.beginPath();
+  ctx.moveTo(cx + 2 * k, cy - 7 * k);
+  ctx.lineTo(cx - 4 * k, cy + 1 * k);
+  ctx.lineTo(cx, cy + 1 * k);
+  ctx.closePath();
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(cx - 2 * k, cy + 7 * k);
+  ctx.lineTo(cx + 4 * k, cy - 1 * k);
+  ctx.lineTo(cx, cy - 1 * k);
+  ctx.closePath();
+  ctx.fill();
+}
+// 小号电池图标：主体 2*hw × 2*hh、圆角 radius、描边 border，右侧正极凸点
+function drawBattGlyph(ctx, cx, cy, hw, hh, radius, border, col, plugged, pct, boltK, boltCol) {
+  strokeRoundRect(ctx, cx, cy, hw, hh, radius, border, col);
+  fillRoundRect(ctx, cx + hw + 2, cy, 1.5, 3.5, 1.2, col);
+  const iw = hw * 2 - (border + 4);
+  const ih = hh * 2 - (border + 4);
+  if (plugged) {
+    drawBattBolt(ctx, cx, cy, boltK, boltCol);
+  } else if (pct > 0) {
+    let fw = iw * pct / 100;
+    if (fw < 3) fw = 3;
+    fillRoundRect(ctx, (cx - hw + border + 2) + fw * 0.5, cy, fw * 0.5, ih * 0.5, 1.5, col);
+  }
+}
+// 电池图标 + 等宽百分比（FONT_MONO），整体在 cx 水平居中、墨迹中心对齐 inkY
+function drawBattRowMono(ctx, b, cx, inkY, hw, hh, radius, border, boltK, col, boltCol, tracking) {
+  const showText = b.present && b.pct >= 0;
+  const buf = showText ? `${b.pct}%` : '';
+  const labelW = showText ? trackedWidth(ctx, F_MONO, buf, tracking) : 0;
+  const gap = showText ? 8 : 0;
+  const iconW = hw * 2 + 3;
+  const left = cx - (iconW + gap + labelW) / 2;
+  drawBattGlyph(ctx, left + hw, inkY, hw, hh, radius, border, col, b.plugged, b.pct, boltK, boltCol);
+  if (showText) drawTrackedLeft(ctx, F_MONO, left + iconW + gap, inkY, col, buf, tracking);
+}
+
+/* ==================== 风格 0：极简指针 ==================== */
+// 顶部电量（ORBIS 下方）：细描边图标 + 等宽百分比（常态灰 / 充电橙 / 低电琥珀）
+function drawMinimalBattery(ctx, bat) {
+  const b = readBatt(bat);
+  const col = battColor(b, M_DIM, M_ACCENT, COL_WARN, M_TICK);
+  drawBattRowMono(ctx, b, CX, 150, 14, 8, 4, 1.8, 0.8, col, M_TEXT, 1);
+}
+
+function drawMinimal(ctx, n, synced, bat) {
+  fillBg(ctx, M_BG);
+  strokeCircle(ctx, CX, CY, 226, 1.5, M_RIM);
+
+  for (let i = 0; i < 60; i++) {
+    const major = i % 5 === 0;
+    const a = i * 6 * DEG;
+    const sn = Math.sin(a), cs = Math.cos(a);
+    const r1 = major ? 186 : 194, r2 = 204;
+    strokeLine(ctx, CX + sn * r1, CY - cs * r1, CX + sn * r2, CY - cs * r2,
+      major ? 2.6 : 1.5, major ? M_TEXT : M_TICK);
+  }
+  drawTracked(ctx, F_MONO, CX, 121, M_BRAND, 'ORBIS', 5);
+  drawMinimalBattery(ctx, bat);
+
+  if (!synced) {
+    drawSyncHint(ctx, 360, COL_WARN);
+    return;
+  }
+
+  const h = n.h % 12;
+  const ah = (h + n.m / 60 + n.s / 3600) * 30 * DEG;
+  const am = (n.m + n.s / 60) * 6 * DEG;
+  const as = n.s * 6 * DEG; // 整秒跳动：石英表节奏
+
+  drawHand(ctx, ah, 12, 96, 7, M_TEXT);
+  drawHand(ctx, am, 22, 147, 4, M_TEXT);
+  drawHand(ctx, as, 39, 161, 1.8, M_ACCENT);
+  fillDisc(ctx, CX, CY, 7, M_TEXT);
+  fillDisc(ctx, CX, CY, 3, M_ACCENT);
+
+  drawCenteredInk(ctx, F_BODY, 360, M_DIM, `${n.mon}月${n.mday}日 ${WDAY_CN_FULL[n.wday]}`);
+}
+
+/* ==================== 风格 1：霓虹数字 ==================== */
+function drawNeonDigits(ctx, txt, c0, c1, glow) {
+  const b = inkBounds(ctx, F_NEON, '0123456789');
+  const w = textW(ctx, F_NEON, txt);
+  const x = Math.round(CX - w / 2);
+  const yBase = 232 - (b.top + b.bot) / 2;
+
+  if (glow) {
+    // 四个方向偏移的暗紫副本 ≈ 辉光外晕
+    const g = dim(N_PURPLE, 5);
+    setText(ctx, F_NEON, g);
+    ctx.fillText(txt, x - 2, yBase);
+    ctx.fillText(txt, x + 2, yBase);
+    ctx.fillText(txt, x, yBase - 2);
+    ctx.fillText(txt, x, yBase + 2);
+  }
+  ctx.font = F_NEON;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  const grad = ctx.createLinearGradient(x, 0, x + w, 0);
+  grad.addColorStop(0, css(c0));
+  grad.addColorStop(1, css(c1));
+  ctx.fillStyle = grad;
+  ctx.fillText(txt, x, yBase);
+}
+
+// 顶部电量：霓虹描边 + 四向暗色副本辉光（与主时间同一套发光手法）
+function drawNeonBattery(ctx, bat) {
+  const b = readBatt(bat);
+  const col = battColor(b, N_TOP, N_CYAN, COL_WARN, N_RING_BASE);
+  const glow = dim(col, 5);
+  const OX = [-2, 2, 0, 0], OY = [0, 0, -2, 2];
+  for (let k = 0; k < 4; k++)
+    drawBattRowMono(ctx, b, CX + OX[k], 100 + OY[k], 15, 9, 4.5, 2, 0.8, glow, glow, 2);
+  drawBattRowMono(ctx, b, CX, 100, 15, 9, 4.5, 2, 0.8, col, N_MAGENTA, 2);
+}
+
+// 霓虹秒环渐变：沿角度连续取色，0° 青 → 120° 紫 → 240° 洋红 → 360° 回到青
+// （首尾闭合，整圈走满时颜色也是连续的）
+function neonRingColor(angDeg) {
+  let a = ((angDeg % 360) + 360) % 360;
+  if (a < 120) return lerp565(N_CYAN, N_PURPLE, a / 120);
+  if (a < 240) return lerp565(N_PURPLE, N_MAGENTA, (a - 120) / 120);
+  return lerp565(N_MAGENTA, N_CYAN, (a - 240) / 120);
+}
+
+// 霓虹底部透视网格：带两重渐变
+//   - 纵向：由远（上）到近（下）颜色 N_GRID → N_PURPLE，亮度 0.28 → 0.55 递增
+//   - 横向：中间满亮，两端外侧 45% 用 smoothstep 淡出（不再硬截断）
+// 只画在半径 200 内，留出 210~222 的秒环带（局部刷新才安全）。
+function paintNeonGrid(ctx) {
+  for (let i = 0; i < 7; i++) {
+    const y = 354 + i * i * 2.4;
+    const dy = y + 0.5 - CY;
+    const lim = 200 * 200 - dy * dy;
+    if (lim <= 0) continue;
+    const half = Math.sqrt(lim) - 1.5;
+    if (half <= 4) continue;
+
+    const v = Math.min(1, i / 5); // 0 = 最远（上）.. 1 = 最近（下）
+    const col = lerp565(N_GRID, N_PURPLE, v);
+    const strength = 0.28 + 0.27 * v;
+    const [r, g, b] = unpack565(col);
+    const rgba = (f) => `rgba(${r},${g},${b},${(f * strength).toFixed(3)})`;
+
+    // 横向渐变：位置 p 对应 ax = |1 - 2p|，外侧 45% 按 smoothstep 淡出
+    const grad = ctx.createLinearGradient(CX - half, 0, CX + half, 0);
+    grad.addColorStop(0.0, rgba(0));
+    grad.addColorStop(0.05, rgba(0.126));
+    grad.addColorStop(0.1, rgba(0.417));
+    grad.addColorStop(0.15, rgba(0.741));
+    grad.addColorStop(0.225, rgba(1));
+    grad.addColorStop(0.775, rgba(1));
+    grad.addColorStop(0.85, rgba(0.741));
+    grad.addColorStop(0.9, rgba(0.417));
+    grad.addColorStop(0.95, rgba(0.126));
+    grad.addColorStop(1.0, rgba(0));
+    ctx.fillStyle = grad;
+    ctx.fillRect(CX - half, y - 0.5, half * 2, 1);
+  }
+}
+
+function drawNeon(ctx, n, synced, bat) {
+  fillBg(ctx, N_BG);
+
+  paintNeonGrid(ctx);
+
+  const deg = synced ? (n.s + n.usec / 1e6) * 6 : 0;
+  strokeCircle(ctx, CX, CY, 215, 4, N_RING_BASE);
+  if (deg > 0.05) {
+    // 弧沿角度连续渐变：每 3° 一段取色，段间重叠 0.5° 盖住平头接缝，弧尖停在 deg
+    const step = 3, ov = 0.5;
+    for (let a0 = 0; a0 < deg; a0 += step) {
+      const a1 = Math.min(a0 + step, deg);
+      const st = a0 > 0 ? a0 - ov : 0;
+      strokeArc(ctx, CX, CY, 215, 5, st, a1 - st, neonRingColor((a0 + a1) * 0.5));
+    }
+  }
+
+  drawNeonBattery(ctx, bat);
+
+  drawTracked(ctx, F_MONO, CX, 138, N_TOP,
+    `${WDAY_EN[n.wday]} · ${MON_EN[n.mon - 1]} ${pad2(n.mday)}`, 2);
+
+  if (synced) {
+    drawNeonDigits(ctx, `${pad2(n.h)}:${pad2(n.m)}`, N_CYAN, N_MAGENTA, true);
+    drawTracked(ctx, F_MONO, CX, 332, N_BOTTOM,
+      `${n.year}.${pad2(n.mon)}.${pad2(n.mday)}`, 2);
+  } else {
+    drawNeonDigits(ctx, '--:--', dim(N_CYAN, 6), dim(N_MAGENTA, 6), false);
+    drawSyncHint(ctx, 332, COL_WARN);
+  }
+}
+
+/* ==================== 风格 2：琥珀仪表 ==================== */
+// 顶部小仪表窗：与底部数字窗同套描边，内嵌电池图标 + 百分比
+// 数字窗与日期上移，避开 6 点刻度数字（墨迹 369~386）和底部刻度环（内沿 y=409）：
+//   数字窗 282~334 → 日期 346~357（未校时提示 340~363）→ 数字 6 369~386 → 6 点主刻度 409~426
+const K_WIN_CY = 308;     // 数字窗中心
+const K_DATE_INK_Y = 351; // 日期 / 未校时提示的墨迹中心
+function drawCockpitBattery(ctx, bat) {
+  const b = readBatt(bat);
+  const col = battColor(b, K_NUM, K_AMBER, COL_WARN, K_TICKMIN);
+  fillRoundRect(ctx, CX, 147, 44, 13, 6, K_WIN_BG);
+  strokeRoundRect(ctx, CX, 147, 44, 13, 6, 1.5, K_WIN_LINE);
+  drawBattRowMono(ctx, b, CX, 147, 13, 8, 4, 1.8, 0.8, col, K_HAND, 1);
+}
+
+function drawCockpit(ctx, n, synced, bat) {
+  fillBg(ctx, K_BG);
+  strokeCircle(ctx, CX, CY, 223, 7, K_BEZEL);
+  strokeCircle(ctx, CX, CY, 215, 1, K_HAIR);
+  strokeCircle(ctx, CX, CY, 207, 2.5, K_TRACK);
+
+  const h = n.h % 12;
+  const frac = synced ? (n.s + n.usec / 1e6) / 60 : 0;
+  if (frac > 0) strokeArc(ctx, CX, CY, 207, 2.5, 0, frac * 360, K_AMBER);
+
+  for (let i = 0; i < 60; i++) {
+    const major = i % 5 === 0;
+    const a = i * 6 * DEG;
+    const sn = Math.sin(a), cs = Math.cos(a);
+    const r1 = major ? 176 : 187, r2 = major ? 193 : 195;
+    strokeLine(ctx, CX + sn * r1, CY - cs * r1, CX + sn * r2, CY - cs * r2,
+      major ? 5 : 2, major ? K_AMBER : K_TICKMIN);
+  }
+
+  drawCenteredInkAt(ctx, F_BODY, CX, 89, K_NUM, '12');
+  drawCenteredInkAt(ctx, F_BODY, 377, CY, K_NUM, '3');
+  drawCenteredInkAt(ctx, F_BODY, CX, 377, K_NUM, '6');
+  drawCenteredInkAt(ctx, F_BODY, 89, CY, K_NUM, '9');
+
+  drawTracked(ctx, F_MONO, CX, 117, K_LABEL, 'ORBIS · CHRONOMETER', 1);
+
+  if (synced) {
+    const ah = (h + n.m / 60 + n.s / 3600) * 30 * DEG;
+    const am = (n.m + n.s / 60) * 6 * DEG;
+    const as = (n.s + n.usec / 1e6) * 6 * DEG;
+
+    drawHand(ctx, ah, 13, 101, 8, K_HAND);
+    drawHand(ctx, am, 23, 147, 4.5, K_HAND);
+    drawHand(ctx, as, 45, 159, 2.2, K_AMBER);
+    fillDisc(ctx, CX, CY, 9, K_HUB_BG);
+    strokeCircle(ctx, CX, CY, 9, 3, K_HAND);
+    fillDisc(ctx, CX, CY, 3, K_AMBER);
+  }
+
+  drawCockpitBattery(ctx, bat);
+
+  // 数字窗：上移避开 6 点刻度数字与底部刻度环
+  fillRoundRect(ctx, CX, K_WIN_CY, 93, 26, 8, K_WIN_BG);
+  strokeRoundRect(ctx, CX, K_WIN_CY, 93, 26, 8, 2, K_WIN_LINE);
+  if (synced) {
+    drawCenteredInkDigits(ctx, F_TITLE, CX, K_WIN_CY, K_AMBER,
+      `${pad2(n.h)}:${pad2(n.m)}:${pad2(n.s)}`);
+    drawTracked(ctx, F_MONO, CX, K_DATE_INK_Y, K_LABEL,
+      `${n.year}.${pad2(n.mon)}.${pad2(n.mday)} ${WDAY_EN[n.wday]}`, 2);
+  } else {
+    drawCenteredInkDigits(ctx, F_TITLE, CX, K_WIN_CY, K_TICKMIN, '--:--:--');
+    drawSyncHint(ctx, K_DATE_INK_Y, COL_WARN);
+  }
+}
+
+/* ==================== 风格 3：和纸留白 ==================== */
+// 底部电量（朱印下方）：淡墨描边图标 + 等宽百分比（充电 / 低电走朱红）
+function drawZenBattery(ctx, bat) {
+  const b = readBatt(bat);
+  const col = battColor(b, Z_SIDE, Z_RED, Z_RED, Z_MARK_MIN);
+  drawBattRowMono(ctx, b, CX, 419, 14, 8, 4, 1.8, 0.8, col, Z_SEAL_TXT, 1);
+}
+
+// 墨滴晕染动画：12s 一个循环 —— 0~4.2s 墨滴落下并向四周晕开（半径 2→46px，颜色被纸纤维稀释），
+// 4.2~5.2s 停住，5.2~8.8s 慢慢淡去，之后留白。落点按循环序号伪随机挑。
+const ZEN_DROP_PERIOD = 12000, ZEN_DROP_SPREAD = 4200, ZEN_DROP_HOLD = 5200,
+  ZEN_DROP_FADE = 3600, ZEN_DROP_RMAX = 46;
+const ZEN_DROP_SPOTS = [
+  [233, 80], [140, 136], [326, 136], [112, 233],
+  [354, 233], [233, 378], [150, 345], [316, 345],
+];
+function hash32(x) {
+  x = (x ^ (x >>> 16)) >>> 0;
+  x = Math.imul(x, 0x7feb352d) >>> 0;
+  x = (x ^ (x >>> 15)) >>> 0;
+  x = Math.imul(x, 0x846ca68b) >>> 0;
+  x = (x ^ (x >>> 16)) >>> 0;
+  return x;
+}
+function zenDropAt(ms) {
+  const cycle = Math.floor(ms / ZEN_DROP_PERIOD);
+  const seed = hash32((Math.imul(cycle, 2654435761) + 0x9E3779B9) >>> 0);
+  const idx = (seed >>> 8) % ZEN_DROP_SPOTS.length;
+  return { cx: ZEN_DROP_SPOTS[idx][0], cy: ZEN_DROP_SPOTS[idx][1], t: ms % ZEN_DROP_PERIOD, seed };
+}
+function zsmooth(a, b, x) {
+  let t = (x - a) / (b - a);
+  t = t <= 0 ? 0 : t >= 1 ? 1 : t;
+  return t * t * (3 - 2 * t);
+}
+// 在纸底上画当前墨滴（主墨斑 + 3 条随晕开伸出的渗开触须，边缘 smoothstep 柔和过渡）
+function drawZenDrop(ctx, ms) {
+  const d = zenDropAt(ms);
+  if (d.t >= ZEN_DROP_HOLD + ZEN_DROP_FADE) return;
+  const k = Math.min(1, d.t / ZEN_DROP_SPREAD);
+  const inv = 1 - k;
+  const rMain = 2 + (ZEN_DROP_RMAX - 2) * (1 - inv * inv * inv); // easeOutCubic
+  let dens = 1 - 0.38 * k;
+  dens *= 1 - zsmooth(0, 1, (d.t - ZEN_DROP_HOLD) / ZEN_DROP_FADE);
+  if (dens <= 0.004) return;
+
+  const [ir, ig, ib] = unpack565(Z_INK);
+  const blob = (bx, by, r, strength) => {
+    const g = ctx.createRadialGradient(bx, by, 0, bx, by, r);
+    // 0.30 以内满墨，之后 smoothstep 淡到 0
+    for (const [s, f] of [[0, 1], [0.3, 1], [0.5, 0.8], [0.65, 0.56], [0.8, 0.3], [0.9, 0.13], [1, 0]])
+      g.addColorStop(s, `rgba(${ir},${ig},${ib},${(f * strength * dens).toFixed(3)})`);
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(bx, by, r, 0, Math.PI * 2);
+    ctx.fill();
+  };
+  blob(d.cx, d.cy, rMain, 1);
+  for (let i = 0; i < 3; i++) {
+    const h = hash32((d.seed + Math.imul(i, 0x9E3779B1)) >>> 0);
+    const ang = (h & 0xFF) * (Math.PI * 2 / 256);
+    const dist = rMain * (0.50 + 0.22 * ((h >>> 8) & 0xFF) / 255);
+    const tr = rMain * (0.20 + 0.06 * ((h >>> 16) & 0xFF) / 255) * k;
+    if (tr > 0.5) blob(d.cx + Math.sin(ang) * dist, d.cy - Math.cos(ang) * dist, tr, 0.72);
+  }
+}
+
+function drawZen(ctx, n, synced, bat) {
+  fillBg(ctx, Z_PAPER);
+
+  // 墨滴晕染动画：画在纸底上、垫在所有前景之下（未校时不画）
+  if (synced) drawZenDrop(ctx, performance.now());
+
+  strokeCircle(ctx, CX, CY, 222, 1.2, Z_RIM);
+
+  for (let i = 0; i < 12; i++) {
+    const a = i * 30 * DEG;
+    const major = i % 3 === 0;
+    fillDisc(ctx, CX + Math.sin(a) * 214, CY - Math.cos(a) * 214,
+      major ? 2.2 : 1.2, major ? Z_MARK : Z_MARK_MIN);
+  }
+
+  // 背景水印：毛笔书法「光阴」竖排居中（淡墨，垫在日期 / 时间之下）
+  //   光 墨迹 94~230、阴 墨迹 244~372，两字整体以表盘中心 (CX, CY) 居中
+  drawCenteredInkAt(ctx, F_BRUSH, CX, 162, Z_WATER, '光');
+  drawCenteredInkAt(ctx, F_BRUSH, CX, 308, Z_WATER, '阴');
+
+  // 日期只保留顶部中文日期；未校时用「等待校时」占位
+  if (synced) {
+    drawCenteredInk(ctx, F_BODY, 142, Z_SUB,
+      `${n.mon}月${n.mday}日 ${WDAY_CN_FULL[n.wday]}`);
+  } else {
+    drawSyncHint(ctx, 142, Z_RED);
+  }
+
+  drawCenteredInkDigits(ctx, F_SERIF, CX, 228, synced ? Z_INK : Z_MARK,
+    synced ? `${pad2(n.h)}:${pad2(n.m)}` : '--:--');
+
+  strokeLine(ctx, 165, 302, 301, 302, 1, Z_RULE);
+
+  if (synced) {
+    // 朱红秒点
+    const as = n.s * 6 * DEG;
+    fillDisc(ctx, CX + Math.sin(as) * 202, CY - Math.cos(as) * 202, 4.5, Z_RED);
+  }
+
+  // 朱印「時」
+  fillRoundRect(ctx, CX, 384, 20, 20, 4, Z_RED);
+  drawCenteredInkAt(ctx, F_TITLE, CX, 384, Z_SEAL_TXT, '時');
+
+  drawZenBattery(ctx, bat);
+}
+
+/* ==================== 风格 4：绿磷终端 ==================== */
+// 底部电量：BAT [#####-----] 76%（终端风格的文本条，不用图形图标）
+function drawTerminalBattery(ctx, bat) {
+  const b = readBatt(bat);
+  const low = b.present && b.pct >= 0 && b.pct <= 15;
+  const lit = b.present ? (low ? COL_WARN : T_GREEN) : T_DIM;
+  const dimCol = T_DIM;
+
+  let filled = 0;
+  if (b.present && b.pct > 0) filled = Math.floor((b.pct + 5) / 10);
+  if (filled > 10) filled = 10;
+
+  const pctBuf = (b.present && b.pct >= 0) ? `${b.pct}%` : '--%';
+  const label = b.plugged ? 'CHG' : 'BAT';
+  const gap = 6;
+  const adv = textW(ctx, F_MONO, '0'); // 等宽字体：所有 ASCII 同宽
+  const wLabel = trackedWidth(ctx, F_MONO, label, 1);
+  const wPct = trackedWidth(ctx, F_MONO, pctBuf, 1);
+  const wOpen = textW(ctx, F_MONO, '[');
+  const wClose = textW(ctx, F_MONO, ']');
+  const wBar = adv * 10;
+  const total = wLabel + gap + wOpen + wBar + wClose + gap + wPct;
+  let pen = CX - total / 2;
+
+  // 统一墨迹行顶（样本覆盖标签 / 括号 / 填充格 / 数字 / 百分号的全部高度）
+  const ib = inkBounds(ctx, F_MONO, 'BAT[#-] 0123456789%');
+  const yTop = 396 - (ib.top + ib.bot) / 2;
+
+  drawGlyphsAt(ctx, F_MONO, pen, yTop, b.plugged ? lit : dimCol, label, 1);
+  pen += wLabel + gap;
+  drawGlyphsAt(ctx, F_MONO, pen, yTop, dimCol, '[', 1);
+  pen += wOpen;
+  ctx.font = F_MONO;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  for (let i = 0; i < 10; i++) {
+    const ch = i < filled ? '#' : '-';
+    ctx.fillStyle = css(i < filled ? lit : T_RIM);
+    ctx.fillText(ch, pen, yTop);
+    pen += ctx.measureText(ch).width;
+  }
+  drawGlyphsAt(ctx, F_MONO, pen, yTop, dimCol, ']', 1);
+  pen += wClose + gap;
+  drawGlyphsAt(ctx, F_MONO, pen, yTop, lit, pctBuf, 1);
+}
+
+function segMap(c) {
+  switch (c) {
+    case '0': return 'abcdef';
+    case '1': return 'bc';
+    case '2': return 'abged';
+    case '3': return 'abgcd';
+    case '4': return 'fgbc';
+    case '5': return 'afgcd';
+    case '6': return 'afgecd';
+    case '7': return 'abc';
+    case '8': return 'abcdefg';
+    case '9': return 'abcdfg';
+    case '-': return 'g';
+    default: return '';
+  }
+}
+// 一位七段数字（70×129，笔画 15）
+function drawSegDigit(ctx, ch, ox, oy, lit, halo) {
+  const SW = 70, SH = 129, T = 15, V = 42;
+  const segs = [
+    [T, 0, SW - 2 * T, T],              // a 上
+    [SW - T, T, T, V],                  // b 右上
+    [SW - T, T + V + T, T, V],          // c 右下
+    [T, SH - T, SW - 2 * T, T],         // d 下
+    [0, T + V + T, T, V],               // e 左下
+    [0, T, T, V],                       // f 左上
+    [T, (SH - T) * 0.5, SW - 2 * T, T]  // g 中
+  ];
+  const NAMES = 'abcdefg';
+  const on = segMap(ch);
+
+  if (halo) {
+    for (let i = 0; i < 7; i++) {
+      if (!on.includes(NAMES[i])) continue;
+      const [x, y, w, h] = segs[i];
+      fillRoundRect(ctx, ox + x + w * 0.5, oy + y + h * 0.5,
+        w * 0.5 + 2.5, h * 0.5 + 2.5, 5.5, T_GLOW);
+    }
+  }
+  for (let i = 0; i < 7; i++) {
+    const [x, y, w, h] = segs[i];
+    const active = on.includes(NAMES[i]);
+    fillRoundRect(ctx, ox + x + w * 0.5, oy + y + h * 0.5,
+      w * 0.5, h * 0.5, 3, active ? lit : T_GHOST);
+  }
+}
+
+function drawTerminal(ctx, n, synced, bat) {
+  fillBg(ctx, T_BG);
+
+  // 外圈虚线刻度：112 段短弧
+  for (let i = 0; i < 112; i++) {
+    strokeArc(ctx, CX, CY, 214, 1.5, i * (360 / 112), 1.4, T_RIM);
+  }
+
+  drawTracked(ctx, F_MONO, CX, 122, T_DIM, '> ORBIS.SYS v1.0 _ RTC', 1);
+
+  const lit = synced ? T_GREEN : T_DIM;
+  const hh = pad2(n.h), mm = pad2(n.m);
+  const dgt = synced ? [hh[0], hh[1], mm[0], mm[1]] : ['-', '-', '-', '-'];
+  const SEG_X = [66, 146, 250, 330];
+  for (let i = 0; i < 4; i++) drawSegDigit(ctx, dgt[i], SEG_X[i], 152, lit, synced);
+
+  // 闪烁冒号：整秒亮灭交替
+  if (synced && n.s % 2 === 0) {
+    fillRoundRect(ctx, 233, 191, 9, 9, 3, T_GREEN);
+    fillRoundRect(ctx, 233, 239, 9, 9, 3, T_GREEN);
+  }
+
+  if (synced) {
+    drawTracked(ctx, F_MONO, CX, 328, T_GREEN,
+      `${n.year}-${pad2(n.mon)}-${pad2(n.mday)} ${WDAY_EN[n.wday]}`, 2);
+    const localStr = `LOCAL ${pad2(n.h)}:${pad2(n.m)}:${pad2(n.s)}`;
+    drawTracked(ctx, F_MONO, CX, 358, T_DIM, localStr, 1);
+    // 光标：按整行墨迹宽度 / 高度定位在文本右侧，与文字垂直居中对齐
+    if (n.s % 2 === 0) {
+      const wLocal = trackedWidth(ctx, F_MONO, localStr, 1);
+      const lb = inkBounds(ctx, F_MONO, localStr);
+      const yTop = 358 - (lb.top + lb.bot) / 2;
+      fillRect(ctx, Math.round(CX + wLocal / 2 + 4), Math.round(yTop + lb.top),
+        5, Math.round(lb.bot - lb.top), T_GREEN);
+    }
+  } else {
+    drawCenteredInk(ctx, F_MONO, 328, COL_WARN, 'WAITING TIME SYNC');
+    drawTracked(ctx, F_MONO, CX, 358, T_DIM, 'LOCAL --:--:--', 1);
+  }
+
+  drawTerminalBattery(ctx, bat);
+
+  // 扫描线：每 4px 压暗 2px（黑 4/16）
+  ctx.fillStyle = 'rgba(0,0,0,0.25)';
+  for (let y = 0; y < H; y += 4) ctx.fillRect(0, y, W, 2);
+}
+
+/* ==================== 风格 5：星轨天体 ==================== */
+// 底部电量：蓝灰描边图标 + 等宽百分比（充电金色 / 低电琥珀）
+function drawCelestialBattery(ctx, bat) {
+  const b = readBatt(bat);
+  const col = battColor(b, C_LABEL, C_GOLD, COL_WARN, C_RING_BASE);
+  drawBattRowMono(ctx, b, CX, 392, 14, 8, 4, 1.8, 0.8, col, C_TEXT, 2);
+}
+
+function drawCelestial(ctx, n, synced, bat) {
+  fillBg(ctx, C_BG);
+
+  // 星点：固定公式分布，按各自初相与角速度做正弦明暗呼吸（与固件一致）
+  const tSec = performance.now() / 1000;
+  for (let i = 0; i < 90; i++) {
+    const x = (i * 137.508 + 23) % 466;
+    const y = (i * 89.13 + 41) % 466;
+    const dx = x - CX, dy = y - CY;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 128 || dist > 224) continue;
+    const r = 0.6 + ((i * 7) % 10) / 8;
+    const op = 0.25 + ((i * 13) % 10) / 16;
+    const phase = i * 2.39996323;
+    const speed = 0.9 + ((i * 11) % 10) * 0.16;
+    const amp = 0.40 + ((i * 17) % 10) * 0.045;
+    const k = 0.5 + 0.5 * Math.sin(tSec * speed + phase);
+    let opEff = op * (1 - amp + amp * 1.4 * k);
+    if (opEff > 1) opEff = 1;
+    else if (opEff < 0) opEff = 0;
+    let cov = Math.round(opEff * 16);
+    if (cov > 16) cov = 16;
+    fillDisc(ctx, x, y, r, mix(C_BG, C_STAR, cov));
+  }
+
+  // 内圈虚线轨道（r=196）
+  for (let i = 0; i < 90; i++) strokeArc(ctx, CX, CY, 196, 1.5, i * 4, 1.4, C_ORBIT);
+
+  // 外圈星轨：底环 + 金色秒弧 + 行星点
+  const frac = synced ? (n.s + n.usec / 1e6) / 60 : 0;
+  strokeCircle(ctx, CX, CY, 210, 2.5, C_RING_BASE);
+  if (frac > 0) {
+    strokeArc(ctx, CX, CY, 210, 2.5, 0, frac * 360, C_GOLD);
+    const a = frac * 360 * DEG;
+    const px = CX + Math.sin(a) * 210, py = CY - Math.cos(a) * 210;
+    fillDisc(ctx, px, py, 7, mix(C_BG, C_GOLD, 5));
+    fillDisc(ctx, px, py, 3.6, C_GOLD);
+  }
+
+  // 月相：以 2000-01-06 18:14 UTC 为朔，按 29.53 天周期近似
+  const days = (n.sec - 947182440) / 86400;
+  let ph = days % 29.53058867;
+  if (ph < 0) ph += 29.53058867;
+  ph /= 29.53058867;
+  const ang = ph * Math.PI * 2;
+  const off = (1 - Math.cos(ang)) * 0.5 * 20 * (Math.sin(ang) >= 0 ? 1 : -1);
+  strokeCircle(ctx, CX, 134, 11, 1, C_MOON_RING);
+  fillDisc(ctx, CX, 134, 10, C_MOON);
+  fillDisc(ctx, CX + off, 134, 10, C_BG);
+
+  drawTracked(ctx, F_MONO, CX, 170, C_LABEL,
+    `CELESTIAL · ${MON_EN[n.mon - 1]} ${n.year}`, 2);
+
+  drawCenteredInkDigits(ctx, F_SERIF, CX, 228, synced ? C_TEXT : C_RING_BASE,
+    synced ? `${pad2(n.h)}:${pad2(n.m)}` : '--:--');
+
+  if (synced) {
+    drawTracked(ctx, F_MONO, CX, 298, C_GOLD_DIM, `${pad2(n.s)} SEC`, 4);
+    drawCenteredInk(ctx, F_BODY, 338, C_DATE,
+      `${n.mon}月${n.mday}日 ${WDAY_CN_FULL[n.wday]}`);
+  } else {
+    drawSyncHint(ctx, 338, COL_WARN);
+  }
+
+  drawCelestialBattery(ctx, bat);
+}
+
+/* ==================== 风格 6：三环轨道 ==================== */
+const ORB_RINGS = [
+  { r: 198, w: 18, cFrom: P(255, 79, 123), cTo: P(255, 45, 85), track: P(58, 15, 29), glow16: 2 },
+  { r: 169, w: 18, cFrom: P(198, 249, 74), cTo: P(111, 224, 31), track: P(29, 46, 12), glow16: 2 },
+  { r: 140, w: 18, cFrom: P(124, 245, 255), cTo: P(0, 184, 255), track: P(8, 43, 54), glow16: 3 }
+];
+const ORB_GLOW_EXTRA = 5;
+const ORB_BATT_CY = 150;
+const ORB_TIME_INK_Y = 230;
+const ORB_DATE_INK_Y = 296;
+const ORB_HINT_INK_Y = 300;
+const ORB_HH_END = 222;
+const ORB_MM_START = 244;
+
+// 单条环：同色暗底槽 + 柔光 + 对角线性渐变圆头弧
+function paintOrbitalRing(ctx, rg, sweepDeg) {
+  const r = rg.r, hw = rg.w / 2, glowHalf = hw + ORB_GLOW_EXTRA;
+
+  // 暗底槽
+  ctx.strokeStyle = css(rg.track);
+  ctx.lineWidth = rg.w;
+  ctx.lineCap = 'butt';
+  ctx.beginPath();
+  ctx.arc(CX, CY, r, 0, Math.PI * 2);
+  ctx.stroke();
+
+  if (sweepDeg <= 0.02) return;
+  if (sweepDeg > 360) sweepDeg = 360;
+  const a0 = -Math.PI / 2;
+  const a1 = a0 + sweepDeg * DEG;
+
+  // 对角线性渐变：t = ((x + y + 1) - 146) / 640
+  const grad = ctx.createLinearGradient(72.5, 72.5, 392.5, 392.5);
+  grad.addColorStop(0, css(rg.cFrom));
+  grad.addColorStop(1, css(rg.cTo));
+
+  // 柔光底层
+  ctx.globalAlpha = rg.glow16 / 16;
+  ctx.strokeStyle = grad;
+  ctx.lineWidth = glowHalf * 2;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.arc(CX, CY, r, a0, a1);
+  ctx.stroke();
+
+  // 渐变主体（圆头端点）
+  ctx.globalAlpha = 1;
+  ctx.lineWidth = rg.w;
+  ctx.beginPath();
+  ctx.arc(CX, CY, r, a0, a1);
+  ctx.stroke();
+  ctx.lineCap = 'butt';
+}
+
+function drawOrbitalBolt(ctx, cx, cy, color) {
+  ctx.fillStyle = css(color);
+  ctx.beginPath();
+  ctx.moveTo(cx + 2, cy - 7);
+  ctx.lineTo(cx - 4, cy + 1);
+  ctx.lineTo(cx, cy + 1);
+  ctx.closePath();
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(cx - 2, cy + 7);
+  ctx.lineTo(cx + 4, cy - 1);
+  ctx.lineTo(cx, cy - 1);
+  ctx.closePath();
+  ctx.fill();
+}
+
+// 内圈电量：小号电池图标 + 百分比（充电青色、低电琥珀、常态灰色）
+function drawOrbitalBattery(ctx, bat, cy) {
+  const present = bat.present;
+  const plugged = present && bat.plugged;
+  const pct = present ? bat.percent : -1;
+
+  let col = O_DIM;
+  if (!present) col = O_RIM;
+  else if (plugged) col = O_ACCENT;
+  else if (pct >= 0 && pct <= 15) col = COL_WARN;
+
+  const showText = present && pct >= 0;
+  const buf = showText ? `${pct}%` : '';
+  const labelW = showText ? textW(ctx, F_BODY, buf) : 0;
+
+  // 图标主体 30×18、圆角 4.5、描边 2；图标在左、百分比在右，整体居中
+  const halfW = 15, halfH = 9, radius = 4.5, border = 2;
+  const gap = showText ? 8 : 0;
+  const iconW = 2 * halfW + 3;
+  const left = CX - (iconW + gap + labelW) / 2;
+  const iconCX = left + halfW;
+
+  strokeRoundRect(ctx, iconCX, cy, halfW, halfH, radius, border, col);
+  fillRoundRect(ctx, iconCX + halfW + 2, cy, 1.5, 3.5, 1.2, col);
+
+  const iw = halfW * 2 - (border + 4);
+  const ih = halfH * 2 - (border + 4);
+  if (plugged) {
+    drawOrbitalBolt(ctx, Math.round(iconCX), cy, O_TEXT);
+  } else if (present && pct > 0) {
+    let fw = iw * pct / 100;
+    if (fw < 3) fw = 3;
+    fillRoundRect(ctx, (iconCX - halfW + border + 2) + fw * 0.5, cy,
+      fw * 0.5, ih * 0.5, 1.5, col);
+  }
+
+  if (showText) {
+    const b = inkBounds(ctx, F_BODY, buf);
+    setText(ctx, F_BODY, col);
+    ctx.fillText(buf, Math.round(left + iconW + gap), cy - (b.top + b.bot) / 2);
+  }
+}
+
+function orbitalProgress(n, synced) {
+  if (!synced) return [0, 0, 0];
+  const secFloat = n.s + n.usec / 1e6;
+  return [
+    (((n.h % 12) + n.m / 60 + secFloat / 3600) / 12) * 360,
+    ((n.m + secFloat / 60) / 60) * 360,
+    secFloat * 6
+  ];
+}
+
+function drawOrbital(ctx, n, synced, bat) {
+  fillBg(ctx, 0);
+  strokeCircle(ctx, CX, CY, 231, 1.4, O_RIM);
+
+  const progs = orbitalProgress(n, synced);
+  for (let i = 0; i < 3; i++) paintOrbitalRing(ctx, ORB_RINGS[i], progs[i]);
+
+  drawOrbitalBattery(ctx, bat, ORB_BATT_CY);
+
+  const hStr = synced ? pad2(n.h) : '--';
+  const mStr = synced ? pad2(n.m) : '--';
+  const timeCol = synced ? O_TEXT : O_DIMMER;
+
+  const wHH = textW(ctx, F_CLOCK, hStr);
+  const wColon = textW(ctx, F_CLOCK, ':');
+  const b = inkBounds(ctx, F_CLOCK, '0');
+  const yBase = ORB_TIME_INK_Y - (b.top + b.bot) / 2;
+
+  setText(ctx, F_CLOCK, timeCol);
+  ctx.fillText(hStr, ORB_HH_END - wHH, yBase);
+  setText(ctx, F_CLOCK, O_DIMMER);
+  ctx.fillText(':', CX - wColon / 2, yBase);
+  setText(ctx, F_CLOCK, timeCol);
+  ctx.fillText(mStr, ORB_MM_START, yBase);
+
+  if (synced) {
+    drawCenteredInk(ctx, F_BODY, ORB_DATE_INK_Y, O_DIM,
+      `${n.mon}月${n.mday}日 ${WDAY_CN_SHORT[n.wday]}`);
+  } else {
+    drawSyncHint(ctx, ORB_HINT_INK_Y, COL_WARN);
+  }
+}
+
+/* ==================== 风格 7：动森小岛 ==================== */
+const AC_SKY_TOP = P(126, 206, 242), AC_SKY_BOT = P(216, 244, 232),
+      AC_CLOUD = P(255, 255, 255), AC_SUN = P(255, 214, 98), AC_SUN_LIGHT = P(255, 238, 170),
+      AC_SUN_FACE = P(140, 92, 54), AC_BLUSH = P(255, 168, 156),
+      AC_HILL = P(126, 204, 102), AC_HILL_DARK = P(84, 168, 82), AC_HILL_LIGHT = P(164, 228, 130),
+      AC_WOOD = P(184, 130, 84), AC_WOOD_DARK = P(120, 78, 48),
+      AC_CREAM = P(252, 244, 222), AC_CREAM_DARK = P(230, 212, 176),
+      AC_BROWN = P(96, 64, 42), AC_BROWN_DIM = P(154, 120, 92),
+      AC_LEAF = P(96, 190, 96), AC_LEAF_DARK = P(56, 138, 70),
+      AC_PINK = P(255, 158, 178), AC_YELLOW = P(255, 212, 92),
+      AC_ORANGE = P(245, 146, 72), AC_RED = P(232, 96, 88),
+      AC_HOUSE = P(255, 248, 232), AC_ROOF = P(238, 122, 100),
+      AC_ROOF_LIGHT = P(255, 172, 138), AC_ROOF_DARK = P(198, 92, 78);
+
+// 8 EVA 终端（NERV / MAGI 监视器风格）
+const E_BG = P(8, 8, 6), E_PANEL = P(20, 17, 12), E_LINE = P(104, 70, 28),
+      E_HEX = P(36, 30, 20), E_ORANGE = P(255, 106, 0), E_AMBER = P(255, 176, 32),
+      E_YELLOW = P(255, 214, 64), E_RED = P(216, 34, 40), E_GREEN = P(126, 255, 126),
+      E_TEXT = P(255, 232, 190), E_DIM = P(150, 104, 52), E_STRIPE_DARK = P(26, 22, 14);
+
+const F_AC_TIME = 'bold 88px "Arial Rounded MT Bold", "YouYuan", "Microsoft YaHei", sans-serif';
+const F_AC_BODY = 'bold 22px "YouYuan", "Microsoft YaHei", sans-serif';
+const F_AC_SMALL = 'bold 17px "YouYuan", "Microsoft YaHei", sans-serif';
+
+// 叶片（本地坐标：叶柄在原点，叶尖在 +x）
+function acLeaf(ctx, x, y, len, angDeg, c, veinC) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(angDeg * DEG);
+  ctx.fillStyle = css(c);
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.bezierCurveTo(len * 0.25, -len * 0.42, len * 0.75, -len * 0.42, len, 0);
+  ctx.bezierCurveTo(len * 0.75, len * 0.42, len * 0.25, len * 0.42, 0, 0);
+  ctx.closePath();
+  ctx.fill();
+  if (veinC !== undefined) {
+    ctx.strokeStyle = css(veinC);
+    ctx.lineWidth = Math.max(1.2, len * 0.07);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(len * 0.12, 0);
+    ctx.lineTo(len * 0.82, 0);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function acFlower(ctx, cx, cy, r, petalC, centerC) {
+  for (let i = 0; i < 5; i++) {
+    const a = i * 72 * DEG - Math.PI / 2;
+    fillDisc(ctx, cx + Math.cos(a) * r, cy + Math.sin(a) * r, r * 0.72, petalC);
+  }
+  fillDisc(ctx, cx, cy, r * 0.55, centerC);
+}
+
+function acCloud(ctx, cx, cy, s) {
+  fillDisc(ctx, cx, cy, 15 * s, AC_CLOUD);
+  fillDisc(ctx, cx - 16 * s, cy + 5 * s, 10 * s, AC_CLOUD);
+  fillDisc(ctx, cx + 17 * s, cy + 4 * s, 11 * s, AC_CLOUD);
+  fillDisc(ctx, cx - 6 * s, cy - 8 * s, 12 * s, AC_CLOUD);
+  fillRoundRect(ctx, cx, cy + 6 * s, 25 * s, 9 * s, 9 * s, AC_CLOUD);
+}
+
+// 带笑脸的小太阳
+function acSun(ctx, cx, cy, r) {
+  for (let i = 0; i < 8; i++) {
+    const a = i * 45 * DEG;
+    const sn = Math.sin(a), cs = Math.cos(a);
+    strokeLine(ctx, cx + sn * (r + 5), cy - cs * (r + 5),
+      cx + sn * (r + 11), cy - cs * (r + 11), 3.2, AC_SUN_LIGHT);
+  }
+  fillDisc(ctx, cx, cy, r, AC_SUN);
+
+  ctx.strokeStyle = css(AC_SUN_FACE);
+  ctx.lineWidth = 2.4;
+  ctx.lineCap = 'round';
+  // 眯眼（向上弯的弧）
+  ctx.beginPath();
+  ctx.arc(cx - 8, cy - 1, 4.2, Math.PI * 1.12, Math.PI * 1.88);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(cx + 8, cy - 1, 4.2, Math.PI * 1.12, Math.PI * 1.88);
+  ctx.stroke();
+  // 微笑
+  ctx.beginPath();
+  ctx.arc(cx, cy + 3, 5.5, Math.PI * 0.18, Math.PI * 0.82);
+  ctx.stroke();
+  ctx.lineCap = 'butt';
+  // 腮红
+  fillDisc(ctx, cx - 14, cy + 5, 3.6, AC_BLUSH);
+  fillDisc(ctx, cx + 14, cy + 5, 3.6, AC_BLUSH);
+}
+
+// 双层草坡 + 顶部受光草皮带
+function acHill(ctx) {
+  ctx.fillStyle = css(AC_HILL_DARK);
+  ctx.beginPath();
+  ctx.moveTo(-10, 356);
+  ctx.quadraticCurveTo(120, 304, 233, 314);
+  ctx.quadraticCurveTo(346, 304, 476, 356);
+  ctx.lineTo(476, 476);
+  ctx.lineTo(-10, 476);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = css(AC_HILL);
+  ctx.beginPath();
+  ctx.moveTo(-10, 376);
+  ctx.quadraticCurveTo(110, 334, 233, 342);
+  ctx.quadraticCurveTo(356, 334, 476, 376);
+  ctx.lineTo(476, 476);
+  ctx.lineTo(-10, 476);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = css(AC_HILL_LIGHT);
+  ctx.beginPath();
+  ctx.moveTo(-10, 376);
+  ctx.quadraticCurveTo(110, 334, 233, 342);
+  ctx.quadraticCurveTo(356, 334, 476, 376);
+  ctx.quadraticCurveTo(356, 350, 233, 358);
+  ctx.quadraticCurveTo(110, 350, -10, 376);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function acTuft(ctx, x, y, c) {
+  strokeLine(ctx, x, y, x - 4, y - 8, 2, c);
+  strokeLine(ctx, x, y, x, y - 10, 2, c);
+  strokeLine(ctx, x, y, x + 4, y - 8, 2, c);
+}
+
+// 圆团树：三团树冠 + 高光 + 两颗小果子
+function acTree(ctx, cx, baseY) {
+  fillRoundRect(ctx, cx, baseY - 14, 6, 15, 4, AC_WOOD_DARK);
+  fillDisc(ctx, cx - 16, baseY - 40, 17, AC_LEAF_DARK);
+  fillDisc(ctx, cx + 16, baseY - 40, 17, AC_LEAF_DARK);
+  fillDisc(ctx, cx, baseY - 52, 23, AC_LEAF);
+  fillDisc(ctx, cx - 14, baseY - 40, 15, AC_LEAF);
+  fillDisc(ctx, cx + 14, baseY - 40, 15, AC_LEAF);
+  fillDisc(ctx, cx, baseY - 38, 18, AC_LEAF);
+  fillDisc(ctx, cx - 7, baseY - 60, 8, AC_HILL_LIGHT);
+  fillDisc(ctx, cx + 8, baseY - 44, 3.2, AC_PINK);
+  fillDisc(ctx, cx - 10, baseY - 34, 3.2, AC_RED);
+}
+
+// 奶油小屋：圆润珊瑚红屋顶 + 阁楼圆窗 + 拱门 + 花箱圆窗 + 烟囱炊烟 + 小灌木
+function acHouse(ctx, cx, baseY) {
+  // 烟囱（画在屋顶后）
+  fillRoundRect(ctx, cx + 13, baseY - 43, 4.5, 11, 2, AC_HOUSE);
+  strokeRoundRect(ctx, cx + 13, baseY - 43, 4.5, 11, 2, 2.4, AC_WOOD_DARK);
+  fillRoundRect(ctx, cx + 13, baseY - 51, 7, 3, 1.5, AC_ROOF_DARK);
+
+  // 炊烟
+  fillDisc(ctx, cx + 14, baseY - 58, 3.2, AC_CLOUD);
+  fillDisc(ctx, cx + 18, baseY - 66, 4.2, AC_CLOUD);
+
+  // 奶油墙体
+  fillRoundRect(ctx, cx, baseY - 12, 21, 15, 6, AC_HOUSE);
+  strokeRoundRect(ctx, cx, baseY - 12, 21, 15, 6, 2.8, AC_WOOD_DARK);
+
+  // 圆润人字屋顶 + 高光
+  ctx.fillStyle = css(AC_ROOF);
+  ctx.strokeStyle = css(AC_WOOD_DARK);
+  ctx.lineWidth = 2.6;
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(cx - 28, baseY - 19);
+  ctx.quadraticCurveTo(cx - 20, baseY - 37, cx, baseY - 45);
+  ctx.quadraticCurveTo(cx + 20, baseY - 37, cx + 28, baseY - 19);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.strokeStyle = css(AC_ROOF_LIGHT);
+  ctx.lineWidth = 2.4;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(cx - 17, baseY - 25);
+  ctx.quadraticCurveTo(cx - 12, baseY - 35, cx - 2, baseY - 40);
+  ctx.stroke();
+  ctx.lineCap = 'butt';
+
+  // 阁楼小圆窗
+  fillDisc(ctx, cx, baseY - 30, 4.2, AC_YELLOW);
+  strokeCircle(ctx, cx, baseY - 30, 4.2, 1.8, AC_WOOD_DARK);
+  strokeLine(ctx, cx - 4.2, baseY - 30, cx + 4.2, baseY - 30, 1.2, AC_WOOD_DARK);
+  strokeLine(ctx, cx, baseY - 34.2, cx, baseY - 25.8, 1.2, AC_WOOD_DARK);
+
+  // 拱门 + 门把手
+  fillRoundRect(ctx, cx - 9, baseY - 5, 6, 8, 5, AC_WOOD);
+  strokeRoundRect(ctx, cx - 9, baseY - 5, 6, 8, 5, 2, AC_WOOD_DARK);
+  fillDisc(ctx, cx - 5.5, baseY - 4, 1.3, AC_YELLOW);
+
+  // 圆窗 + 花箱
+  fillDisc(ctx, cx + 10, baseY - 12, 5, AC_YELLOW);
+  strokeCircle(ctx, cx + 10, baseY - 12, 5, 2, AC_WOOD_DARK);
+  strokeLine(ctx, cx + 5, baseY - 12, cx + 15, baseY - 12, 1.3, AC_WOOD_DARK);
+  strokeLine(ctx, cx + 10, baseY - 17, cx + 10, baseY - 7, 1.3, AC_WOOD_DARK);
+  fillRoundRect(ctx, cx + 10, baseY - 4.5, 7, 2.2, 1.5, AC_WOOD);
+  fillDisc(ctx, cx + 7.5, baseY - 6.5, 1.5, AC_PINK);
+  fillDisc(ctx, cx + 12.5, baseY - 6.5, 1.5, AC_PINK);
+
+  // 屋旁小灌木
+  fillDisc(ctx, cx - 25, baseY + 1, 6, AC_LEAF_DARK);
+  fillDisc(ctx, cx - 28, baseY + 2, 4.5, AC_LEAF);
+  fillDisc(ctx, cx - 22, baseY + 2, 5, AC_LEAF);
+  fillDisc(ctx, cx - 27, baseY - 1, 1.6, AC_YELLOW);
+}
+
+// 扇翅膀的小蝴蝶
+function acButterfly(ctx, cx, cy, t) {
+  const flap = 0.35 + 0.65 * Math.abs(Math.sin(t * 5.5));
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(Math.sin(t * 0.9) * 0.25);
+  ctx.fillStyle = css(AC_PINK);
+  ctx.beginPath();
+  ctx.ellipse(-5 * flap, -3, 6 * flap, 5, -0.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.ellipse(5 * flap, -3, 6 * flap, 5, 0.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.ellipse(-3.5 * flap, 4, 4 * flap, 3.4, 0.4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.ellipse(3.5 * flap, 4, 4 * flap, 3.4, -0.4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = css(AC_BROWN);
+  ctx.beginPath();
+  ctx.ellipse(0, 0, 1.6, 5, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+// 底部奶油电量牌
+function acBattery(ctx, bat) {
+  const b = readBatt(bat);
+  const col = battColor(b, AC_BROWN, AC_ORANGE, COL_WARN, AC_BROWN_DIM);
+  ctx.fillStyle = 'rgba(60,45,30,0.18)';
+  rrPath(ctx, CX - 62, 354 - 18 + 4, 124, 36, 18);
+  ctx.fill();
+  fillRoundRect(ctx, CX, 354, 62, 18, 18, AC_CREAM);
+  strokeRoundRect(ctx, CX, 354, 62, 18, 18, 4, AC_WOOD_DARK);
+
+  const showText = b.present && b.pct >= 0;
+  const buf = showText ? `${b.pct}%` : '';
+  const labelW = showText ? textW(ctx, F_AC_SMALL, buf) : 0;
+  const gap = showText ? 8 : 0;
+  const iconW = 11 * 2 + 3;
+  const left = CX - (iconW + gap + labelW) / 2;
+  drawBattGlyph(ctx, left + 11, 354, 11, 7, 3.5, 1.8, col, b.plugged, b.pct, 0.7, AC_YELLOW);
+  if (showText) {
+    const bb = inkBounds(ctx, F_AC_SMALL, buf);
+    setText(ctx, F_AC_SMALL, col);
+    ctx.fillText(buf, left + iconW + gap, 354 - (bb.top + bb.bot) / 2);
+  }
+}
+
+function drawAnimalCrossing(ctx, n, synced, bat) {
+  // 晴空渐变
+  const sky = ctx.createLinearGradient(0, 0, 0, H);
+  sky.addColorStop(0, css(AC_SKY_TOP));
+  sky.addColorStop(0.66, css(AC_SKY_BOT));
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, W, H);
+
+  acSun(ctx, 104, 130, 22);
+  acCloud(ctx, 352, 132, 1);
+  acCloud(ctx, 374, 190, 0.55);
+
+  acHill(ctx);
+
+  // 草坡上的小花与草丛
+  acFlower(ctx, 186, 388, 4.2, AC_PINK, AC_YELLOW);
+  acFlower(ctx, 288, 392, 4.2, AC_CLOUD, AC_YELLOW);
+  acFlower(ctx, 206, 412, 3.6, AC_YELLOW, AC_ORANGE);
+  acFlower(ctx, 268, 414, 3.6, AC_PINK, AC_YELLOW);
+  acTuft(ctx, 168, 400, AC_HILL_DARK);
+  acTuft(ctx, 300, 402, AC_HILL_DARK);
+  acTuft(ctx, 233, 412, AC_HILL_DARK);
+  acTuft(ctx, 188, 428, AC_HILL_DARK);
+  acTuft(ctx, 280, 430, AC_HILL_DARK);
+
+  acTree(ctx, 136, 392);
+  acHouse(ctx, 318, 392);
+
+  // 蝴蝶在木牌与草坡之间飞舞
+  const t = n.s + n.usec / 1e6;
+  acButterfly(ctx, 292 + 22 * Math.sin(t * 0.8), 318 + 12 * Math.sin(t * 1.3), t);
+
+  // 日期小牌
+  ctx.fillStyle = 'rgba(60,45,30,0.18)';
+  rrPath(ctx, CX - 92, 110 - 20 + 4, 184, 40, 20);
+  ctx.fill();
+  fillRoundRect(ctx, CX, 110, 92, 20, 20, AC_CREAM);
+  strokeRoundRect(ctx, CX, 110, 92, 20, 20, 4, AC_WOOD_DARK);
+  drawCenteredInk(ctx, F_AC_BODY, 110, AC_BROWN,
+    `${n.mon}月${n.mday}日 ${WDAY_CN_SHORT[n.wday]}`);
+
+  // 时间大牌
+  ctx.fillStyle = 'rgba(60,45,30,0.18)';
+  rrPath(ctx, CX - 140, 232 - 70 + 6, 280, 140, 32);
+  ctx.fill();
+  fillRoundRect(ctx, CX, 232, 140, 70, 32, AC_CREAM);
+  strokeRoundRect(ctx, CX, 232, 140, 70, 32, 5, AC_WOOD_DARK);
+  ctx.save();
+  ctx.setLineDash([5, 6]);
+  strokeRoundRect(ctx, CX, 232, 129, 59, 25, 2, AC_CREAM_DARK);
+  ctx.restore();
+
+  // 左上角两片小叶子
+  acLeaf(ctx, 116, 172, 20, -10, AC_LEAF_DARK, AC_LEAF_DARK);
+  acLeaf(ctx, 110, 168, 28, -42, AC_LEAF, AC_LEAF_DARK);
+
+  const hStr = synced ? pad2(n.h) : '--';
+  const mStr = synced ? pad2(n.m) : '--';
+  const timeCol = synced ? AC_BROWN : AC_BROWN_DIM;
+  const colonCol = synced ? AC_ORANGE : AC_BROWN_DIM;
+  const wHH = textW(ctx, F_AC_TIME, hStr);
+  const wColon = textW(ctx, F_AC_TIME, ':');
+  const wMM = textW(ctx, F_AC_TIME, mStr);
+  const total = wHH + wColon + wMM;
+  const tx = Math.round(CX - total / 2);
+  const tb = inkBounds(ctx, F_AC_TIME, '0123456789');
+  const ty = 226 - (tb.top + tb.bot) / 2;
+  if (synced) {
+    setText(ctx, F_AC_TIME, AC_CREAM_DARK);
+    ctx.fillText(hStr, tx, ty + 4);
+    ctx.fillText(':', tx + wHH, ty + 4);
+    ctx.fillText(mStr, tx + wHH + wColon, ty + 4);
+  }
+  setText(ctx, F_AC_TIME, timeCol);
+  ctx.fillText(hStr, tx, ty);
+  setText(ctx, F_AC_TIME, colonCol);
+  ctx.fillText(':', tx + wHH, ty);
+  setText(ctx, F_AC_TIME, timeCol);
+  ctx.fillText(mStr, tx + wHH + wColon, ty);
+
+  if (!synced) drawSyncHint(ctx, 282, COL_WARN);
+
+  acBattery(ctx, bat);
+
+  // 60 颗秒珠绕圈 + 橙色秒点平滑走时
+  const secFloat = synced ? n.s + n.usec / 1e6 : 0;
+  for (let i = 0; i < 60; i++) {
+    const major = i % 5 === 0;
+    const a = i * 6 * DEG;
+    const px = CX + Math.sin(a) * 203;
+    const py = CY - Math.cos(a) * 203;
+    if (major) {
+      fillDisc(ctx, px, py, 4.4, AC_BROWN_DIM);
+      fillDisc(ctx, px, py, 3.1, AC_CREAM);
+    } else {
+      fillDisc(ctx, px, py, 2.1, AC_CREAM);
+    }
+  }
+  if (synced) {
+    const sa = secFloat * 6 * DEG;
+    const mx = CX + Math.sin(sa) * 203;
+    const my = CY - Math.cos(sa) * 203;
+    fillDisc(ctx, mx, my, 7.2, AC_BROWN);
+    fillDisc(ctx, mx, my, 5.4, AC_ORANGE);
+    fillDisc(ctx, mx - 1.7, my - 1.8, 1.6, AC_CREAM);
+  }
+
+  // 木质外框 + 奶油内圈 + 12 颗小钉
+  strokeCircle(ctx, CX, CY, 224, 16, AC_WOOD_DARK);
+  strokeCircle(ctx, CX, CY, 224, 10, AC_WOOD);
+  strokeCircle(ctx, CX, CY, 216.5, 2.5, AC_CREAM);
+  for (let i = 0; i < 12; i++) {
+    const a = (i * 30 + 15) * DEG;
+    fillDisc(ctx, CX + Math.sin(a) * 224, CY - Math.cos(a) * 224, 2.2, AC_CREAM_DARK);
+  }
+}
+
+/* ==================== 风格 8：EVA 终端 ==================== */
+const F_EVA = 'bold 110px Bahnschrift, "DIN Alternate", "Segoe UI", sans-serif';
+const F_EVA_TINY = '13px Consolas, "Courier New", monospace';
+const EVA_TIME_Y = 200, EVA_SEC_Y = 292, EVA_DATE_Y = 332, EVA_BATT_Y = 374, EVA_HAZ_Y = 408;
+
+// 背景六边形网格（MAGI 监视器底纹）
+function evaHexGrid(ctx) {
+  const R = 30, hStep = R * 1.5, vStep = Math.sqrt(3) * R;
+  ctx.strokeStyle = css(E_HEX);
+  ctx.lineWidth = 1.2;
+  for (let col = -1; col * hStep < W + R; col++) {
+    for (let row = -1; row * vStep < H + vStep; row++) {
+      const hx = col * hStep;
+      const hy = row * vStep + ((col & 1) ? vStep / 2 : 0);
+      ctx.beginPath();
+      for (let k = 0; k < 6; k++) {
+        const a = k * 60 * DEG;
+        const px = hx + Math.cos(a) * R, py = hy + Math.sin(a) * R;
+        if (k === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.stroke();
+    }
+  }
+}
+
+// 斜向警戒条纹带（45° 黄黑条）
+function evaHazardBand(ctx, cx, cy, halfW, halfH, stripeW, c1, c2) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(cx - halfW, cy - halfH, halfW * 2, halfH * 2);
+  ctx.clip();
+  ctx.fillStyle = css(c2);
+  ctx.fillRect(cx - halfW, cy - halfH, halfW * 2, halfH * 2);
+  ctx.fillStyle = css(c1);
+  const slant = halfH * 2;
+  const step = stripeW * 2;
+  for (let x = cx - halfW - slant; x < cx + halfW; x += step) {
+    ctx.beginPath();
+    ctx.moveTo(x, cy + halfH);
+    ctx.lineTo(x + slant, cy - halfH);
+    ctx.lineTo(x + slant + stripeW, cy - halfH);
+    ctx.lineTo(x + stripeW, cy + halfH);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+// HUD 四角括号（直角，不用圆头线）
+function evaBrackets(ctx, x0, y0, x1, y1, len, t, col) {
+  fillRect(ctx, x0, y0, len, t, col); fillRect(ctx, x0, y0, t, len, col);
+  fillRect(ctx, x1 - len, y0, len, t, col); fillRect(ctx, x1 - t, y0, t, len, col);
+  fillRect(ctx, x0, y1 - t, len, t, col); fillRect(ctx, x0, y1 - len, t, len, col);
+  fillRect(ctx, x1 - len, y1 - t, len, t, col); fillRect(ctx, x1 - t, y1 - len, t, len, col);
+}
+
+// 大字时间：分段着色（冒号可熄灭但保留占位），四向暗橙副本做微弱暖色辉光
+function evaTimeRun(ctx, parts, x0, yBase) {
+  const OX = [-2, 2, 0, 0], OY = [0, 0, -2, 2];
+  let pen = x0;
+  for (const p of parts) {
+    if (p.col !== null) {
+      setText(ctx, F_EVA, dim(p.col, 4));
+      for (let k = 0; k < 4; k++) ctx.fillText(p.txt, pen + OX[k], yBase + OY[k]);
+    }
+    pen += textW(ctx, F_EVA, p.txt);
+  }
+  pen = x0;
+  for (const p of parts) {
+    if (p.col !== null) {
+      setText(ctx, F_EVA, p.col);
+      ctx.fillText(p.txt, pen, yBase);
+    }
+    pen += textW(ctx, F_EVA, p.txt);
+  }
+}
+
+// 底部电量：PWR/CHG 标签 + 10 格 LED 电量块 + 百分比
+// 常态琥珀 / 充电绿 / 低电红 / 无电池暗棕
+function evaBattery(ctx, bat) {
+  const b = readBatt(bat);
+  const low = b.present && b.pct >= 0 && b.pct <= 15;
+  let col = E_AMBER;
+  if (!b.present) col = E_DIM;
+  else if (b.plugged) col = E_GREEN;
+  else if (low) col = E_RED;
+
+  const label = b.plugged ? 'CHG' : 'PWR';
+  const pctBuf = (b.present && b.pct >= 0) ? `${b.pct}%` : '--%';
+  const gap = 8, blocks = 10, bw = 12, bgap = 3;
+  const wBar = blocks * bw + (blocks - 1) * bgap;
+  const wLabel = trackedWidth(ctx, F_MONO, label, 1);
+  const wPct = trackedWidth(ctx, F_MONO, pctBuf, 1);
+  const left = CX - (wLabel + gap + wBar + gap + wPct) / 2;
+  const ib = inkBounds(ctx, F_MONO, 'PWRCHG0123456789%');
+  const yTop = EVA_BATT_Y - (ib.top + ib.bot) / 2;
+
+  drawGlyphsAt(ctx, F_MONO, left, yTop, b.plugged ? col : E_DIM, label, 1);
+
+  let filled = 0;
+  if (b.present && b.pct > 0) filled = Math.floor((b.pct + 5) / 10);
+  if (filled > blocks) filled = blocks;
+  let bx = left + wLabel + gap;
+  for (let i = 0; i < blocks; i++) {
+    const on = i < filled;
+    fillRect(ctx, bx, EVA_BATT_Y - 6, bw, 12, on ? col : E_PANEL);
+    if (on) fillRect(ctx, bx + 1, EVA_BATT_Y - 5, bw - 2, 2, mix(col, E_TEXT, 4));
+    bx += bw + bgap;
+  }
+  drawGlyphsAt(ctx, F_MONO, left + wLabel + gap + wBar + gap, yTop, col, pctBuf, 1);
+}
+
+function drawEva(ctx, n, synced, bat) {
+  fillBg(ctx, E_BG);
+  evaHexGrid(ctx);
+
+  // 外圈：细环 + 60 刻度 + 四向 HUD 粗弧
+  strokeCircle(ctx, CX, CY, 227, 2, E_LINE);
+  for (let i = 0; i < 60; i++) {
+    const major = i % 5 === 0;
+    const a = i * 6 * DEG;
+    const sn = Math.sin(a), cs = Math.cos(a);
+    const r1 = major ? 210 : 215, r2 = 221;
+    strokeLine(ctx, CX + sn * r1, CY - cs * r1, CX + sn * r2, CY - cs * r2,
+      major ? 2.4 : 1.2, major ? E_ORANGE : E_DIM);
+  }
+  for (let q = 0; q < 4; q++) strokeArc(ctx, CX, CY, 227, 5, q * 90 - 9, 18, E_ORANGE);
+
+  // 顶部标题
+  drawTracked(ctx, F_MONO, CX, 84, E_ORANGE, 'NERV · MAGI SYSTEM', 3);
+
+  // 时间 HUD 框：四角括号 + 微型标签
+  evaBrackets(ctx, 88, 132, 378, 268, 20, 3, E_ORANGE);
+  drawTrackedLeft(ctx, F_EVA_TINY, 92, 121, E_DIM, 'SYS.CLK', 2);
+  const localLbl = 'LOCAL';
+  drawTrackedLeft(ctx, F_EVA_TINY, 374 - trackedWidth(ctx, F_EVA_TINY, localLbl, 2), 121, E_DIM, localLbl, 2);
+
+  // 大字时间：冒号整秒亮灭交替
+  const hStr = synced ? pad2(n.h) : '--';
+  const mStr = synced ? pad2(n.m) : '--';
+  const timeCol = synced ? E_ORANGE : E_DIM;
+  const parts = [
+    { txt: hStr, col: timeCol },
+    { txt: ':', col: synced ? ((n.s % 2 === 0) ? E_AMBER : null) : E_DIM },
+    { txt: mStr, col: timeCol }
+  ];
+  const totalW = parts.reduce((s, p) => s + textW(ctx, F_EVA, p.txt), 0);
+  const tb = inkBounds(ctx, F_EVA, '0123456789');
+  const yBase = EVA_TIME_Y - (tb.top + tb.bot) / 2;
+  evaTimeRun(ctx, parts, Math.round(CX - totalW / 2), yBase);
+
+  // 秒进度条：SEC [==========] 47（平滑走秒）
+  const secFloat = synced ? n.s + n.usec / 1e6 : 0;
+  const secStr = synced ? pad2(n.s) : '--';
+  const BAR_W = 150, BAR_H = 8, rowGap = 10;
+  const wSecLbl = trackedWidth(ctx, F_MONO, 'SEC', 1);
+  const wSecNum = trackedWidth(ctx, F_MONO, secStr, 1);
+  const rowLeft = CX - (wSecLbl + rowGap + BAR_W + rowGap + wSecNum) / 2;
+  const sib = inkBounds(ctx, F_MONO, 'SEC0123456789');
+  const sTop = EVA_SEC_Y - (sib.top + sib.bot) / 2;
+  drawGlyphsAt(ctx, F_MONO, rowLeft, sTop, E_DIM, 'SEC', 1);
+  const barX = rowLeft + wSecLbl + rowGap;
+  fillRect(ctx, barX, EVA_SEC_Y - BAR_H / 2, BAR_W, BAR_H, E_PANEL);
+  if (synced) {
+    const fw = Math.round(BAR_W * secFloat / 60);
+    if (fw > 0) fillRect(ctx, barX, EVA_SEC_Y - BAR_H / 2, fw, BAR_H, E_ORANGE);
+  }
+  ctx.strokeStyle = css(E_LINE);
+  ctx.lineWidth = 1;
+  ctx.strokeRect(barX + 0.5, EVA_SEC_Y - BAR_H / 2 + 0.5, BAR_W - 1, BAR_H - 1);
+  drawGlyphsAt(ctx, F_MONO, barX + BAR_W + rowGap, sTop, synced ? E_AMBER : E_DIM, secStr, 1);
+
+  // 日期 / 未校时提示
+  if (synced) {
+    drawTracked(ctx, F_MONO, CX, EVA_DATE_Y, E_TEXT,
+      `${n.year}.${pad2(n.mon)}.${pad2(n.mday)} ${WDAY_EN[n.wday]}`, 2);
+  } else {
+    drawSyncHint(ctx, EVA_DATE_Y, COL_WARN);
+  }
+
+  // 底部电量 + 黄黑警戒条纹
+  evaBattery(ctx, bat);
+  evaHazardBand(ctx, CX, EVA_HAZ_Y, 115, 5, 5, E_YELLOW, E_STRIPE_DARK);
+
+  // CRT 扫描线
+  ctx.fillStyle = 'rgba(0,0,0,0.16)';
+  for (let y = 0; y < H; y += 4) ctx.fillRect(0, y, W, 2);
+}
+
+/* ==================== 风格 9：复古翻页钟 ==================== */
+const FLIP_BG = P(13, 12, 10), FLIP_RIM = P(46, 40, 32), FLIP_CARD_TOP = P(40, 36, 30),
+      FLIP_CARD_BOT = P(24, 21, 17), FLIP_LINE = P(78, 69, 54), FLIP_SEAM = P(7, 6, 5),
+      FLIP_HINGE = P(118, 102, 78), FLIP_TEXT = P(244, 236, 218), FLIP_DIM = P(156, 143, 122),
+      FLIP_AMBER = P(255, 176, 32), FLIP_BRAND = P(92, 82, 66);
+const F_FLIP_TIME = 'bold 112px Bahnschrift, "DIN Alternate", "Segoe UI", sans-serif';
+const F_FLIP_SEC = 'bold 30px Bahnschrift, "DIN Alternate", "Segoe UI", sans-serif';
+const FLIP_TIME_CY = 230, FLIP_TIME_HW = 80, FLIP_TIME_HH = 86, FLIP_CARD_GAP = 90;
+const FLIP_SEC_CY = 350, FLIP_SEC_HW = 42, FLIP_SEC_HH = 24;
+const FLIP_MS = 460;
+
+// 单张翻页卡片正面：上下两半底色 + 大字 + 中缝 + 外描边 + 两侧铰链（裁切交给调用方）
+function flipCardFace(ctx, cx, cy, hw, hh, r, text, font, digitCol) {
+  ctx.save();
+  rrPath(ctx, cx - hw, cy - hh, hw * 2, hh * 2, r);
+  ctx.clip();
+  fillRect(ctx, cx - hw, cy - hh, hw * 2, hh, FLIP_CARD_TOP);
+  fillRect(ctx, cx - hw, cy, hw * 2, hh, FLIP_CARD_BOT);
+  fillRect(ctx, cx - hw, cy - hh, hw * 2, 2, mix(FLIP_CARD_TOP, FLIP_TEXT, 3));
+  fillRect(ctx, cx - hw, cy + hh - 2, hw * 2, 2, FLIP_SEAM);
+  drawCenteredInkDigits(ctx, font, cx, cy, digitCol, text);
+  fillRect(ctx, cx - hw, cy - 1.5, hw * 2, 3, FLIP_SEAM);
+  ctx.restore();
+  strokeRoundRect(ctx, cx, cy, hw, hh, r, 2, FLIP_LINE);
+  fillRoundRect(ctx, cx - hw, cy, 3.5, 8, 1.5, FLIP_HINGE);
+  fillRoundRect(ctx, cx + hw, cy, 3.5, 8, 1.5, FLIP_HINGE);
+}
+
+// 画卡片上半或下半；scaleY 以中缝为轴做翻页压缩，带压暗
+function drawFlipHalf(ctx, cx, cy, hw, hh, r, text, font, digitCol, isTop, scaleY) {
+  if (scaleY <= 0.002) return;
+  ctx.save();
+  ctx.beginPath();
+  if (isTop) ctx.rect(cx - hw - 8, cy - hh - 8, hw * 2 + 16, hh + 8);
+  else ctx.rect(cx - hw - 8, cy, hw * 2 + 16, hh + 8);
+  ctx.clip();
+  ctx.translate(cx, cy);
+  ctx.scale(1, scaleY);
+  ctx.translate(-cx, -cy);
+  flipCardFace(ctx, cx, cy, hw, hh, r, text, font, digitCol);
+  if (scaleY < 0.999) {
+    ctx.fillStyle = `rgba(0,0,0,${((1 - scaleY) * 0.55).toFixed(3)})`;
+    ctx.fillRect(cx - hw - 8, isTop ? cy - hh - 8 : cy, hw * 2 + 16, hh + 8);
+  }
+  ctx.restore();
+}
+
+// 翻页卡片：p ∈ [0,1) 时由 oldText 翻到 curText
+function drawFlipCard(ctx, cx, cy, hw, hh, r, font, digitCol, curText, oldText, p) {
+  if (oldText === null || p >= 1) {
+    drawFlipHalf(ctx, cx, cy, hw, hh, r, curText, font, digitCol, true, 1);
+    drawFlipHalf(ctx, cx, cy, hw, hh, r, curText, font, digitCol, false, 1);
+    return;
+  }
+  // 静态：上半露出新数字，下半保留旧数字
+  drawFlipHalf(ctx, cx, cy, hw, hh, r, curText, font, digitCol, true, 1);
+  drawFlipHalf(ctx, cx, cy, hw, hh, r, oldText, font, digitCol, false, 1);
+  if (p < 0.5) {
+    // 旧数字上半片绕中缝向下翻（投影高度 cos）
+    const sc = Math.cos((p / 0.5) * (Math.PI / 2));
+    drawFlipHalf(ctx, cx, cy, hw, hh, r, oldText, font, digitCol, true, sc);
+  } else {
+    // 新数字下半片从水平展开（投影高度 sin）
+    const sc = Math.sin(((p - 0.5) / 0.5) * (Math.PI / 2));
+    drawFlipHalf(ctx, cx, cy, hw, hh, r, curText, font, digitCol, false, sc);
+  }
+}
+
+function flipBattery(ctx, bat) {
+  const b = readBatt(bat);
+  const col = battColor(b, FLIP_DIM, FLIP_AMBER, COL_WARN, FLIP_LINE);
+  drawBattRowMono(ctx, b, CX, 400, 14, 8, 4, 1.8, 0.8, col, FLIP_TEXT, 1);
+}
+
+function drawFlipClock(ctx, n, synced, bat) {
+  fillBg(ctx, FLIP_BG);
+
+  // 机壳外圈 + 12 颗螺钉
+  strokeCircle(ctx, CX, CY, 228, 2, FLIP_LINE);
+  strokeCircle(ctx, CX, CY, 221, 1, FLIP_RIM);
+  for (let i = 0; i < 12; i++) {
+    const a = (i * 30 + 15) * DEG;
+    fillDisc(ctx, CX + Math.sin(a) * 224.5, CY - Math.cos(a) * 224.5, 2.2, FLIP_BRAND);
+  }
+
+  drawTracked(ctx, F_MONO, CX, 94, FLIP_BRAND, 'ORBIS · FLIP CLOCK', 2);
+
+  if (synced) {
+    drawTracked(ctx, F_MONO, CX, 126, FLIP_DIM,
+      `${WDAY_EN[n.wday]} · ${MON_EN[n.mon - 1]} ${pad2(n.mday)}`, 2);
+  } else {
+    drawSyncHint(ctx, 126, COL_WARN);
+  }
+
+  const ms = n.usec / 1000;
+  const animP = ms < FLIP_MS ? ms / FLIP_MS : 1;
+
+  const hStr = synced ? pad2(n.h) : '--';
+  const mStr = synced ? pad2(n.m) : '--';
+  const sStr = synced ? pad2(n.s) : '--';
+  const digitCol = synced ? FLIP_TEXT : FLIP_DIM;
+
+  const hOld = (synced && n.m === 0 && n.s === 0 && animP < 1) ? pad2((n.h + 23) % 24) : null;
+  const mOld = (synced && n.s === 0 && animP < 1) ? pad2((n.m + 59) % 60) : null;
+  const sOld = (synced && animP < 1) ? pad2((n.s + 59) % 60) : null;
+
+  drawFlipCard(ctx, CX - FLIP_CARD_GAP, FLIP_TIME_CY, FLIP_TIME_HW, FLIP_TIME_HH, 16,
+    F_FLIP_TIME, digitCol, hStr, hOld, hOld === null ? 1 : animP);
+  drawFlipCard(ctx, CX + FLIP_CARD_GAP, FLIP_TIME_CY, FLIP_TIME_HW, FLIP_TIME_HH, 16,
+    F_FLIP_TIME, digitCol, mStr, mOld, mOld === null ? 1 : animP);
+
+  // 冒号：两枚琥珀圆点
+  fillDisc(ctx, CX, FLIP_TIME_CY - 28, 5.5, synced ? FLIP_AMBER : FLIP_LINE);
+  fillDisc(ctx, CX, FLIP_TIME_CY + 28, 5.5, synced ? FLIP_AMBER : FLIP_LINE);
+
+  // 秒牌 + 左侧 SEC 标签
+  drawFlipCard(ctx, CX, FLIP_SEC_CY, FLIP_SEC_HW, FLIP_SEC_HH, 10,
+    F_FLIP_SEC, digitCol, sStr, sOld, sOld === null ? 1 : animP);
+  const secLbl = 'SEC';
+  const wSec = trackedWidth(ctx, F_MONO, secLbl, 2);
+  drawTrackedLeft(ctx, F_MONO, CX - FLIP_SEC_HW - 14 - wSec, FLIP_SEC_CY, FLIP_DIM, secLbl, 2);
+
+  flipBattery(ctx, bat);
+}
+
+/* ==================== 风格 10：包豪斯几何 ==================== */
+const BH_BG = P(243, 239, 229), BH_INK = P(26, 25, 23), BH_DIM = P(154, 148, 136),
+      BH_TRACK = P(184, 177, 163), BH_RED = P(214, 48, 40), BH_YELLOW = P(246, 190, 40),
+      BH_BLUE = P(30, 86, 168);
+const F_BH_TIME = 'bold 112px Bahnschrift, "DIN Alternate", "Segoe UI", sans-serif';
+const F_BH_LABEL = 'bold 17px Bahnschrift, "DIN Alternate", "Segoe UI", sans-serif';
+const BH_TIME_Y = 230, BH_DATE_Y = 116, BH_BATT_Y = 390, BH_ORBIT_R = 188;
+
+function bauhausBattery(ctx, bat) {
+  const b = readBatt(bat);
+  const col = battColor(b, BH_INK, BH_RED, COL_WARN, BH_DIM);
+  const showText = b.present && b.pct >= 0;
+  const buf = showText ? `${b.pct}%` : '';
+  const labelW = showText ? textW(ctx, F_BH_LABEL, buf) : 0;
+  const gap = showText ? 8 : 0;
+  const hw = 14, hh = 8;
+  const iconW = hw * 2 + 3;
+  const left = CX - (iconW + gap + labelW) / 2;
+  drawBattGlyph(ctx, left + hw, BH_BATT_Y, hw, hh, 4, 1.8, col, b.plugged, b.pct, 0.8, BH_BG);
+  if (showText) {
+    const bb = inkBounds(ctx, F_BH_LABEL, buf);
+    setText(ctx, F_BH_LABEL, col);
+    ctx.fillText(buf, left + iconW + gap, BH_BATT_Y - (bb.top + bb.bot) / 2);
+  }
+}
+
+function drawBauhaus(ctx, n, synced, bat) {
+  fillBg(ctx, BH_BG);
+
+  // 背景几何色块（都在秒轨道以内，避免和轨道色块打架）
+  fillDisc(ctx, 112, 158, 28, BH_YELLOW);       // 左上黄圆
+  fillRect(ctx, 334, 133, 38, 38, BH_BLUE);     // 右上蓝方
+  fillRect(ctx, 108, 318, 36, 36, BH_BLUE);     // 左下蓝方
+  fillDisc(ctx, 340, 330, 20, BH_YELLOW);       // 右下黄圆
+
+  // 外圈粗黑环 + 12 刻度
+  strokeCircle(ctx, CX, CY, 227, 5, BH_INK);
+  for (let i = 0; i < 12; i++) {
+    const major = i % 3 === 0;
+    const a = i * 30 * DEG;
+    const sn = Math.sin(a), cs = Math.cos(a);
+    const r1 = major ? 199 : 204, r2 = 214;
+    strokeLine(ctx, CX + sn * r1, CY - cs * r1, CX + sn * r2, CY - cs * r2,
+      major ? 4.5 : 2.5, BH_INK);
+  }
+
+  // 秒轨道细环
+  strokeCircle(ctx, CX, CY, BH_ORBIT_R, 1.5, BH_TRACK);
+
+  // 日期红牌（未校时显示等待校时）
+  if (synced) {
+    const dateStr = `${MON_EN[n.mon - 1]} ${pad2(n.mday)} · ${WDAY_EN[n.wday]}`;
+    const w = trackedWidth(ctx, F_BH_LABEL, dateStr, 2) + 34;
+    fillRect(ctx, CX - w / 2, BH_DATE_Y - 17, w, 34, BH_RED);
+    drawTracked(ctx, F_BH_LABEL, CX, BH_DATE_Y, BH_BG, dateStr, 2);
+  } else {
+    drawSyncHint(ctx, BH_DATE_Y, BH_RED);
+  }
+
+  // 粗体时间：HH 黑 + 冒号红 + MM 黑
+  const hStr = synced ? pad2(n.h) : '--';
+  const mStr = synced ? pad2(n.m) : '--';
+  const timeCol = synced ? BH_INK : BH_DIM;
+  const wHH = textW(ctx, F_BH_TIME, hStr);
+  const wCol = textW(ctx, F_BH_TIME, ':');
+  const wMM = textW(ctx, F_BH_TIME, mStr);
+  const total = wHH + wCol + wMM;
+  const tb = inkBounds(ctx, F_BH_TIME, '0123456789');
+  const yBase = BH_TIME_Y - (tb.top + tb.bot) / 2;
+  const tx = Math.round(CX - total / 2);
+  setText(ctx, F_BH_TIME, timeCol);
+  ctx.fillText(hStr, tx, yBase);
+  setText(ctx, F_BH_TIME, synced ? BH_RED : BH_DIM);
+  ctx.fillText(':', tx + wHH, yBase);
+  setText(ctx, F_BH_TIME, timeCol);
+  ctx.fillText(mStr, tx + wHH + wCol, yBase);
+
+  // 轨道秒块：平滑绕行，每秒翻转红/黄/蓝，并在整秒处轻微弹跳
+  if (synced) {
+    const secFloat = n.s + n.usec / 1e6;
+    const a = secFloat * 6 * DEG;
+    const px = CX + Math.sin(a) * BH_ORBIT_R;
+    const py = CY - Math.cos(a) * BH_ORBIT_R;
+    const ms = n.usec / 1000;
+    const pop = 1 + 0.28 * Math.max(0, 1 - ms / 180);
+    const cols = [BH_RED, BH_YELLOW, BH_BLUE];
+    const c = cols[n.s % 3];
+    const half = 9 * pop;
+    fillRect(ctx, px - half, py - half, half * 2, half * 2, c);
+    ctx.strokeStyle = css(BH_INK);
+    ctx.lineWidth = 2.5;
+    ctx.strokeRect(px - half, py - half, half * 2, half * 2);
+  }
+
+  bauhausBattery(ctx, bat);
+}
+
+/* ==================== 调度 ==================== */
+function renderClock(ctx, style, n, synced, bat) {
+  ctx.clearRect(0, 0, W, H);
+  switch (style) {
+    case 1: drawNeon(ctx, n, synced, bat); break;
+    case 2: drawCockpit(ctx, n, synced, bat); break;
+    case 3: drawZen(ctx, n, synced, bat); break;
+    case 4: drawTerminal(ctx, n, synced, bat); break;
+    case 5: drawCelestial(ctx, n, synced, bat); break;
+    case 6: drawOrbital(ctx, n, synced, bat); break;
+    case 7: drawAnimalCrossing(ctx, n, synced, bat); break;
+    case 8: drawEva(ctx, n, synced, bat); break;
+    case 9: drawFlipClock(ctx, n, synced, bat); break;
+    case 10: drawBauhaus(ctx, n, synced, bat); break;
+    default: drawMinimal(ctx, n, synced, bat); break;
+  }
+}
+
+/* ==================== 应用状态与交互 ==================== */
+const STYLES = [
+  { name: '极简指针', desc: '黑底细刻度 + 圆头指针 + 橙色秒针 + 顶部细描边电量' },
+  { name: '霓虹数字', desc: '渐变大字 + 辉光 + 连续渐变秒环 + 渐变透视网格 + 顶部霓虹电量' },
+  { name: '琥珀仪表', desc: '驾驶舱计时器：粗刻度环 + 琥珀数字窗 + 顶部电量小窗' },
+  { name: '和纸留白', desc: '米色纸底 + 墨滴晕染动画（落墨 → 晕开 → 淡去循环）+ 居中毛笔「光阴」水印 + 顶部中文日期 + 衬线大字 + 朱印「時」+ 淡墨电量' },
+  { name: '绿磷终端', desc: '七段荧光绿数字 + 闪烁冒号 + 扫描线 + BAT[...] 电量条' },
+  { name: '星轨天体', desc: '深靛星空 + 背景星点闪烁 + 金色秒弧 + 月相 + 底部蓝灰电量' },
+  { name: '三环轨道', desc: '三条 18px 圆头渐变环走时 / 分 / 秒 + 数字时间、日期、电量' },
+  { name: '动森小岛', desc: '晴空草坡小岛 + 奶油木牌大字 + 笑脸太阳与云朵 + 果树小屋蝴蝶 + 60 颗秒珠绕圈 + 底部电量牌' },
+  { name: 'EVA 终端', desc: 'NERV/MAGI 风格：六边形底纹 + 琥珀大字 + 闪烁冒号 + HUD 括号框 + SEC 进度条 + 黄黑警戒条纹 + PWR 电量格' },
+  { name: '复古翻页钟', desc: '深色机壳 + 上下翻页卡片 + 中缝铰链，时/分/秒牌翻页动画 + 顶部日期 + 底部秒牌与电量' },
+  { name: '包豪斯几何', desc: '米白底 + 红黄蓝几何色块 + 粗体 DIN 数字 + 红色日期牌 + 轨道色块秒针（每秒换色弹跳）' }
+];
+
+const SLIDE_POS = [0.36, 0.64, 0.84, 0.96, 1.0]; // 与固件相同的 easeOutQuad 5 帧采样
+
+const state = {
+  style: 8,
+  synced: true,
+  bat: { present: true, plugged: false, percent: 76 },
+  timeMode: 'live',
+  manualSec: 10 * 3600 + 9 * 60 + 30,
+  manualStart: 0
+};
+
+const DPR = (window.devicePixelRatio || 1) >= 1.5 ? 2 : 1;
+
+const mainCanvas = document.getElementById('mainCanvas');
+mainCanvas.width = W * DPR;
+mainCanvas.height = H * DPR;
+const mainCtx = mainCanvas.getContext('2d');
+mainCtx.setTransform(DPR, 0, 0, DPR, 0, 0);
+
+function objFromDate(d) {
+  return {
+    h: d.getHours(), m: d.getMinutes(), s: d.getSeconds(),
+    usec: d.getMilliseconds() * 1000,
+    sec: Math.floor(d.getTime() / 1000),
+    year: d.getFullYear(), mon: d.getMonth() + 1,
+    mday: d.getDate(), wday: d.getDay()
+  };
+}
+
+function nowObj() {
+  const d = new Date();
+  if (state.timeMode === 'manual') {
+    const base = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0).getTime();
+    const elapsed = (performance.now() - state.manualStart) / 1000;
+    return objFromDate(new Date(base + Math.round((state.manualSec + elapsed) * 1000)));
+  }
+  return objFromDate(d);
+}
+
+/* ---------- 滑屏切换（复刻 stepSlide 的横向拼接） ---------- */
+let anim = null;
+
+function makeBuffer() {
+  const c = document.createElement('canvas');
+  c.width = W * DPR;
+  c.height = H * DPR;
+  const ctx = c.getContext('2d');
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  return c;
+}
+
+function composeSlide(shift, dir) {
+  mainCtx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  const px = W * DPR;
+  if (dir > 0) {
+    // 旧页往左滑出，新页从右侧进入
+    const cut = W - shift;
+    if (cut > 0) mainCtx.drawImage(anim.oldC, shift * DPR, 0, cut * DPR, px, 0, 0, cut, H);
+    if (cut < W) mainCtx.drawImage(anim.newC, 0, 0, shift * DPR, px, cut, 0, shift, H);
+  } else {
+    // 旧页往右滑出，新页从左侧进入
+    if (shift > 0) mainCtx.drawImage(anim.newC, (W - shift) * DPR, 0, shift * DPR, px, 0, 0, shift, H);
+    if (shift < W) mainCtx.drawImage(anim.oldC, 0, 0, (W - shift) * DPR, px, shift, 0, W - shift, H);
+  }
+}
+
+function selectStyle(next, dir) {
+  if (anim) return;
+  next = ((next % STYLES.length) + STYLES.length) % STYLES.length;
+  if (next === state.style) return;
+  const n = nowObj();
+  const oldC = makeBuffer();
+  const newC = makeBuffer();
+  renderClock(oldC.getContext('2d'), state.style, n, state.synced, state.bat);
+  renderClock(newC.getContext('2d'), next, n, state.synced, state.bat);
+  anim = { oldC, newC, dir: dir > 0 ? 1 : -1, step: 0, next, last: performance.now() };
+}
+
+/* ---------- 主循环 ---------- */
+let lastSig = '';
+let lastGallerySec = -1;
+
+function frame(ts) {
+  if (anim) {
+    if (ts - anim.last >= 34) {
+      anim.last = ts;
+      const p = SLIDE_POS[anim.step++];
+      const shift = Math.max(0, Math.min(W, Math.round(p * W)));
+      composeSlide(shift, anim.dir);
+      if (anim.step >= SLIDE_POS.length) {
+        state.style = anim.next;
+        anim = null;
+        lastSig = '';
+        syncStyleUI();
+        updateGallery();
+      }
+    }
+    requestAnimationFrame(frame);
+    return;
+  }
+
+  const n = nowObj();
+  const smooth = state.style === 1 || state.style === 3 || state.style === 5 || state.style === 6 || state.style === 7 || state.style === 8 || state.style === 9 || state.style === 10; // 霓虹秒环 / 墨滴动画 / 星点闪烁 / 三环秒环 / 动森秒珠蝴蝶 / EVA 秒进度条 / 翻页钟翻牌 / 包豪斯轨道秒块 平滑刷新
+  const sig = [state.style, state.synced, state.bat.present, state.bat.plugged,
+    state.bat.percent, n.year, n.mon, n.mday, n.h, n.m, n.s].join('|');
+
+  if (smooth || sig !== lastSig) {
+    renderClock(mainCtx, state.style, n, state.synced, state.bat);
+    lastSig = sig;
+  }
+  if (n.s !== lastGallerySec) {
+    lastGallerySec = n.s;
+    updateGallery();
+  }
+  requestAnimationFrame(frame);
+}
+
+/* ---------- DOM 构建与绑定 ---------- */
+const chipsEl = document.getElementById('styleChips');
+const galleryEl = document.getElementById('gallery');
+const styleIdxEl = document.getElementById('styleIdx');
+const styleNameEl = document.getElementById('styleName');
+const styleDescEl = document.getElementById('styleDesc');
+
+STYLES.forEach((s, i) => {
+  const chip = document.createElement('button');
+  chip.className = 'chip';
+  chip.dataset.i = i;
+  chip.innerHTML = `<span class="idx">${pad2(i)}</span><span>${s.name}</span>`;
+  chip.addEventListener('click', () => selectStyle(i, i > state.style ? 1 : -1));
+  chipsEl.appendChild(chip);
+
+  const thumb = document.createElement('button');
+  thumb.className = 'thumb';
+  thumb.dataset.i = i;
+  thumb.innerHTML = `<span class="thumb-screen"><canvas width="${W}" height="${H}"></canvas></span>` +
+    `<span class="thumb-name">${s.name}</span>`;
+  thumb.addEventListener('click', () => selectStyle(i, i > state.style ? 1 : -1));
+  galleryEl.appendChild(thumb);
+});
+
+function syncStyleUI() {
+  const i = state.style;
+  styleIdxEl.textContent = `${i + 1} / ${STYLES.length}`;
+  styleNameEl.textContent = STYLES[i].name;
+  styleDescEl.textContent = STYLES[i].desc;
+  chipsEl.querySelectorAll('.chip').forEach(el =>
+    el.classList.toggle('on', +el.dataset.i === i));
+  galleryEl.querySelectorAll('.thumb').forEach(el =>
+    el.classList.toggle('on', +el.dataset.i === i));
+}
+
+function updateGallery() {
+  const n = nowObj();
+  galleryEl.querySelectorAll('.thumb').forEach(el => {
+    const i = +el.dataset.i;
+    renderClock(el.querySelector('canvas').getContext('2d'), i, n, state.synced, state.bat);
+  });
+}
+
+document.getElementById('prevBtn').addEventListener('click', () => selectStyle(state.style - 1, -1));
+document.getElementById('nextBtn').addEventListener('click', () => selectStyle(state.style + 1, 1));
+
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowLeft') { e.preventDefault(); selectStyle(state.style - 1, -1); }
+  else if (e.key === 'ArrowRight') { e.preventDefault(); selectStyle(state.style + 1, 1); }
+});
+
+// 屏幕左右滑动
+const screenEl = document.getElementById('screen');
+let dragX = null;
+screenEl.addEventListener('pointerdown', (e) => {
+  dragX = e.clientX;
+  screenEl.setPointerCapture(e.pointerId);
+});
+screenEl.addEventListener('pointerup', (e) => {
+  if (dragX === null) return;
+  const dx = e.clientX - dragX;
+  dragX = null;
+  if (Math.abs(dx) >= 40) selectStyle(state.style + (dx < 0 ? 1 : -1), dx < 0 ? 1 : -1);
+});
+screenEl.addEventListener('pointercancel', () => { dragX = null; });
+
+// 校时状态
+document.getElementById('syncSeg').querySelectorAll('button').forEach(btn => {
+  btn.addEventListener('click', () => {
+    state.synced = btn.dataset.v === '1';
+    document.getElementById('syncSeg').querySelectorAll('button').forEach(b =>
+      b.classList.toggle('on', b === btn));
+  });
+});
+
+// 电池
+const batPresent = document.getElementById('batPresent');
+const batPlugged = document.getElementById('batPlugged');
+const batPct = document.getElementById('batPct');
+const batPctVal = document.getElementById('batPctVal');
+batPresent.addEventListener('change', () => {
+  state.bat.present = batPresent.checked;
+  batPct.disabled = !state.bat.present;
+  batPctVal.style.opacity = state.bat.present ? 1 : 0.4;
+});
+batPlugged.addEventListener('change', () => { state.bat.plugged = batPlugged.checked; });
+batPct.addEventListener('input', () => {
+  state.bat.percent = +batPct.value;
+  batPctVal.textContent = `${state.bat.percent}%`;
+});
+
+// 时间模式
+const timeSeg = document.getElementById('timeSeg');
+const manualRow = document.getElementById('manualRow');
+const manualTime = document.getElementById('manualTime');
+
+function parseHMS(str) {
+  const p = (str || '').split(':').map(Number);
+  if (p.some(isNaN)) return null;
+  return (p[0] || 0) * 3600 + (p[1] || 0) * 60 + (p[2] || 0);
+}
+
+timeSeg.querySelectorAll('button').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const v = btn.dataset.v;
+    timeSeg.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === btn));
+    if (v === state.timeMode) return;
+    state.timeMode = v;
+    lastGallerySec = -1;
+    if (v === 'manual') {
+      const d = new Date();
+      state.manualSec = d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds();
+      state.manualStart = performance.now();
+      manualTime.value = `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+      manualRow.hidden = false;
+    } else {
+      manualRow.hidden = true;
+    }
+    lastSig = '';
+  });
+});
+manualTime.addEventListener('change', () => {
+  const sec = parseHMS(manualTime.value);
+  if (sec === null) return;
+  state.manualSec = sec;
+  state.manualStart = performance.now();
+  lastSig = '';
+});
+
+/* ---------- 启动 ---------- */
+syncStyleUI();
+updateGallery();
+requestAnimationFrame(frame);
+
+// 毛笔水印字体异步加载完成后强制重绘一次
+if (document.fonts && document.fonts.load) {
+  document.fonts.load('150px ZenBrush').then(() => {
+    lastSig = '';
+    lastGallerySec = -1;
+    updateGallery();
+  }).catch(() => {});
+}
+
+})();
+</script>
+</body>
+</html>
