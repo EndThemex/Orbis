@@ -26,14 +26,16 @@ class Battery;
 //   tick()                     动画推进 + 主页秒级刷新 + 电池局部刷新
 //   onTouch(x, y)              功能页命中内容区就返回该页的 AppId，否则 APP_NONE
 //                              （只在「松手且没滑过」时调用，见 main.cpp）
-//   swipe(dir)                 +1 下一页 / -1 上一页（首尾循环），图标整块上下滑入滑出，
-//                              同时两侧文字沿圆边从下方转进最终位置
+//   dragTo(dy)                 跟手拖动：dy 是手指相对按下点的纵向位移（上推为负），
+//                              内容按 dy 平移；两页都只画图标/文字，不画弧形页名
+//   dragEnd(velocity)          松手结算：距离或速度够就吸附到相邻页，否则回弹
+//   swipe(dir)                 +1 下一页 / -1 上一页（首尾循环），晃动翻页用固定动画
 //   showDefault()              回到默认页（BOOT 退回主页时用）
 //   invalidate()               下一帧强制整屏重绘（切回主页 / 息屏唤醒后补一帧）
 //
-// 为什么不做逐帧跟手：整屏 push 是 434KB ≈ 40ms，一帧一推只有 25fps，
-// 跟手会明显拖在手指后面。这里改成「竖向滑够 30px 就整段翻过去」，
-// 5 帧（约 190ms）走完，干脆且不会停在半帧上。
+// 拖动帧的取舍：整屏 push 是 434KB ≈ 18~20ms，绘制压到 3~6ms，一帧约 25ms（40fps），
+// 跟手会落后手指约一帧，但比 190ms 的固定动画自然得多。拖动期间跳过 TE 等待、
+// 隐藏两侧弧形文字（逐像素旋转采样是整帧最贵的一块），松手吸附时再带 sweep 淡入。
 //
 // 主页不碰蓝牙：BLE 只在进媒体页时才 begin()，回主页时 suspend() 停广播 + 断开，
 // 所以这里既不持有 AmsClient，也不显示连接状态。
@@ -42,8 +44,8 @@ class Battery;
 //   纯黑底，不画外圈（AMOLED 黑就不发光，屏幕的物理圆边就是边界）
 //   y≈72       顶部居中的电池指示（百分比 + 电量图标），每页都有
 //   y≈100      品牌字「Orbis」
-//   主页        4 个读数排成 2×2 网格（标签在上、数值在下），列心 157 / 309、
-//              行锚点 208 / 320
+//   主页        4 个读数排成 2×2 圆角卡片网格（深色卡底 + 1px 描边，标签在上、
+//              数值在下），列心 153 / 313、行中心 206 / 318
 //   功能页      大图标居中 (233,233)，墨迹约 110px，不带圆底
 //   两侧        页名沿圆边竖排：左列中心 180°、右列中心 0°
 //   y≈356/396  底部提示（功能页「轻触进入」/ 主页「滑动切换」）
@@ -71,13 +73,26 @@ public:
     _off = 0;
     _animStep = 0;
     _animating = false;
+    _dragging = false;
+    _dragDirty = false;
+    _dragDir = 0;
+    _animFrom = _page;
+    _animTo = _page;
+    _toDy0 = 0;
+    _labelOnTo = true;
   }
+
+  // 跟手拖动：dy 为手指相对按下点的纵向位移（上推为负），首尾循环
+  void dragTo(int16_t dy);
+
+  // 松手结算：velocityPxMs 为手指纵向速度（px/ms，向下为正）
+  void dragEnd(float velocityPxMs);
 
   // dir = +1 下一页（手指向上推）/ -1 上一页（手指向下推）；首尾循环
   void swipe(int8_t dir);
 
-  // 是否正在翻页：main.cpp 的 loop 节拍据此把睡眠压到 1ms
-  bool animating() const { return _animating; }
+  // 是否正在拖动或翻页：main.cpp 的 loop 节拍据此把睡眠压到 1ms、挡住晃动翻页
+  bool animating() const { return _animating || _dragging; }
 
   // 只有功能页（且点在内容区）才返回 AppId
   AppId onTouch(int16_t x, int16_t y);
@@ -105,11 +120,15 @@ private:
   // 翻页时图标每帧都换位置，实时算一遍抗锯齿圆太贵（见 drawAppPage 的注释）
   void renderTileSprite(int16_t appIndex);
 
+  // 预渲染主页的圆角卡片底图（卡底 + 描边），4 格读数共用同一张
+  void renderCardSprite();
+
   Arduino_GFX *_canvasGfx = nullptr;  // 实际绘制目标（画布或面板）
   CjkSurface _surf = {nullptr, 0, 0, nullptr};
 
   Battery *_bat = nullptr;
   uint16_t *_tiles = nullptr;   // 功能图标 sprite：APP_COUNT 块 120×120，PSRAM
+  uint16_t *_cardSprite = nullptr; // 主页圆角卡片底图：一块 152×102，PSRAM
   uint32_t _batRev = 0;         // 已经画出来的电池状态版本
   uint32_t _pulseStep = 0xFFFFFFFFu; // 充电呼吸动画当前走到了第几步
   uint32_t _lastSec = 0;        // 信息页上次刷新的秒（运行时长每秒都在变）
@@ -119,7 +138,7 @@ private:
   uint32_t _profFlushUs = 0;
   uint16_t _profFrames = 0;
 
-  // 分页状态：_off != 0 时正在翻页，_animFrom 是起点页、_animTo 是目标页，
+  // 分页状态：_off != 0 时正在拖动或翻页，_animFrom 是起点页、_animTo 是目标页，
   // 目标页的起始纵向位移是 _toDy0（+466 从下面进来 / -466 从上面进来），
   // 动画方向单独记在 _animDir（循环翻页时 _animTo 可能比 _animFrom 小）
   int16_t _page = HOME_PAGE_INFO;
@@ -129,9 +148,24 @@ private:
   int16_t _animTo = HOME_PAGE_INFO;
   int16_t _toDy0 = 0;
   int8_t _animDir = 1;
-  int16_t _animStep = 0;   // 翻页已推进的帧数（0..ANIM_STEPS），位移由它查关键帧表
+  int16_t _animStep = 0;   // 翻页已推进的帧数（0.._settleSteps）
   uint32_t _animT0 = 0;    // 翻页起点时刻，只用于统计总时长
   bool _animating = false;
+
+  // 跟手拖动状态：_dragDirty 表示手指位置变了、下一轮 tick 需要重绘一帧
+  bool _dragging = false;
+  bool _dragDirty = false;
+  int8_t _dragDir = 0;     // +1 下一页 / -1 上一页 / 0 还没拖动
+
+  // 松手吸附：从 _settleFromOff 缓动到 _settleToOff；_settleCommit 为 false 时
+  // 是回弹（停在 _animFrom），为 true 时落到 _animTo。
+  // _labelOnTo 表示弧形页名画在目标页（提交）还是起点页（回弹），
+  // 拖动过程中两页都不画。
+  int16_t _settleFromOff = 0;
+  int16_t _settleToOff = 0;
+  int16_t _settleSteps = 1;
+  bool _settleCommit = false;
+  bool _labelOnTo = true;
 
   bool _forceDraw = true;
 };

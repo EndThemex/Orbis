@@ -49,34 +49,46 @@ static const float DESC_SCALE = 1.00f;   // 30px 原尺寸
 static const float ARC_GAP_DEG = 6.0f;   // 相邻两字之间留的圆心角（字距就是它）
 static const float ARC_SWEEP_DEG = 30.0f; // 翻页时文字从本侧下方转进来要走的角
 
-// 分页：翻页按帧步进（不按挂钟时间）+ 底部圆点。
-// 一帧 = 绘制 + 等 TE + 推屏 ≈ 35~45ms，5 帧合计约 190ms。
-// 位置表是 easeOutQuad(k)（k = i/5）的 5 等分采样：起步快、收尾慢，但每帧都有可见位移。
-// 以前按时间取 k，实际序列是 0 → 50% → 79% → 94% → 99% → 100%，
-// 起步第一跳就是半屏，最后两帧合起来只走 3px 却各推了一次整屏。
-static const float ANIM_POS[] = {0.36f, 0.64f, 0.84f, 0.96f, 1.0f};
-static const int16_t ANIM_STEPS = (int16_t)(sizeof(ANIM_POS) / sizeof(ANIM_POS[0]));
+// 分页：拖动跟手 + 松手吸附 + 底部圆点。
+// 吸附位移按帧步进（不按挂钟时间），缓动用 easeOutQuad(k)（k = 步数/总步数）：
+//   晃动翻页固定 5 步（0.36 / 0.64 / 0.84 / 0.96 / 1.0，约 190ms）
+//   拖动松手提交/回弹 2~3 步（从当前 _off 补完剩余距离）
+// 一帧 = 绘制 + 等 TE + 推屏 ≈ 35~45ms；拖动帧跳过 TE 等待、不画弧形文字，约 25ms。
 static const int16_t DOT_Y = 438;
 static const int16_t DOT_GAP = 22;
 
-// 主页：4 个读数排成 2×2 网格，每格「标签在上、数值在下」。
+// 松手结算阈值：拖动超过 120px（约屏高 26%）或快速轻甩（0.6px/ms）就翻页，否则回弹
+static const int16_t HOME_DRAG_COMMIT_PX = 120;
+static const float HOME_DRAG_FLICK_PX_MS = 0.6f;
+
+// 主页：4 个读数排成 2×2 的圆角卡片网格，每张卡「标签在上、数值在下」。
 //
-// 以前排成一列四行：标签贴左（x=128）、数值贴右（x=338），一行里中间 100px
-// 全是空的，读一行眼睛要横扫半个屏；而且四行从 y=166 排到 379，
-// 底部提示只能挤在 396 —— 最后一行和提示几乎贴在一起。
-//
-// 网格把「标签 / 数值」变成一组，四组落在圆心周围，圆屏的可用宽度随 y 变化
-// 也吃得更满：两列中心 157 / 309，最宽的「02:34:11」也只占 248~370，
-// 离两侧的弧形文字（x≈20 / x≈430）还有 50px 余量。
-// INFO_LABEL_DY / INFO_VALUE_DY 是「墨迹中心」相对锚点的偏移：标签在上、
-// 数值在下，两者中心相距 46px，视觉上是一组而不是两行。
-static const int16_t INFO_COL_X[2] = {157, 309};
-static const int16_t INFO_ROW_Y[2] = {208, 320};
-static const int16_t INFO_LABEL_DY = -26;
-static const int16_t INFO_VALUE_DY = 20;
+// 以前是裸排的 2×2 文字网格，四组字直接浮在黑底上，信息块之间没有边界；
+// 改成每格一张 150×100 的圆角卡（深色卡底 + 1px 描边），四组读数在圆屏中央
+// 形成清楚的 2×2 分区，同时保留 AMOLED 黑底：
+//   两列中心 153 / 313（卡宽 150、列间距 10），最宽的「02:34:11」占 252~374，
+//   左右各留 14px 内边距；卡片外缘 x=78 / 388，离两侧弧形页名（内缘 x≈60 / 406）
+//   和圆屏物理边都还有余量。
+//   两行中心 206 / 318（卡高 100、行间距 12），上距品牌字墨迹 32px、
+//   下距底部提示墨迹约 35px，上下留白基本对称。
+// INFO_LABEL_DY / INFO_VALUE_DY 是「墨迹中心」相对卡片中心的偏移：标签在上、
+// 数值在下，两者中心相距 42px，整组在卡内上下各留 16px 内边距。
+static const int16_t INFO_COL_X[2] = {153, 313};
+static const int16_t INFO_ROW_Y[2] = {206, 318};
+static const int16_t INFO_LABEL_DY = -24;
+static const int16_t INFO_VALUE_DY = 18;
+static const int16_t INFO_CARD_W = 150;
+static const int16_t INFO_CARD_H = 100;
+static const float INFO_CARD_R = 20.0f;
+
+// 卡片 sprite 四周多留 1px：圆角/描边的抗锯齿外沿要落在 sprite 内，否则会被裁掉
+static const int16_t CARD_SPRITE_W = INFO_CARD_W + 2;
+static const int16_t CARD_SPRITE_H = INFO_CARD_H + 2;
 
 // ---------------- 配色（和媒体页同一套）----------------
 static const uint16_t COL_BG = UI_RGB565(0, 0, 0);
+static const uint16_t COL_CARD = UI_RGB565(12, 17, 25);    // 卡片底：极暗蓝灰，黑底上隐约可辨
+static const uint16_t COL_CARD_EDGE = UI_RGB565(36, 46, 62); // 卡片描边
 static const uint16_t COL_RING = UI_RGB565(38, 46, 60);
 static const uint16_t COL_ACCENT = UI_RGB565(0, 214, 255);
 static const uint16_t COL_TEXT = UI_RGB565(232, 238, 248);
@@ -223,7 +235,37 @@ void HomeFace::begin(Arduino_GFX *panel, Arduino_Canvas *canvas, Battery *bat)
       Serial.println("[UI] home 图标 sprite 分配失败，退回逐帧绘制");
   }
 
+  // 卡片底图同样预渲染成一张 sprite（PSRAM）：4 张卡每帧整块拷贝，
+  // 比逐帧跑 4 次圆角矩形的浮点距离场快得多（那套 AA 几何是给电池图标这种
+  // 小件用的，整卡面积摊到每帧要十几毫秒）
+  if (!_cardSprite && _surf.fb)
+  {
+    const size_t bytes = (size_t)CARD_SPRITE_W * CARD_SPRITE_H * 2;
+    _cardSprite = (uint16_t *)heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
+    if (!_cardSprite)
+      _cardSprite = (uint16_t *)malloc(bytes);
+    if (_cardSprite)
+      renderCardSprite();
+    else
+      Serial.println("[UI] home 卡片 sprite 分配失败，退回逐帧绘制");
+  }
+
   _forceDraw = true;
+}
+
+void HomeFace::renderCardSprite()
+{
+  if (!_cardSprite)
+    return;
+
+  memset(_cardSprite, 0, (size_t)CARD_SPRITE_W * CARD_SPRITE_H * 2);
+  CjkSurface s{_cardSprite, CARD_SPRITE_W, CARD_SPRITE_H, nullptr};
+  const float cx = (float)CARD_SPRITE_W * 0.5f;
+  const float cy = (float)CARD_SPRITE_H * 0.5f;
+  const float hw = (float)INFO_CARD_W * 0.5f;
+  const float hh = (float)INFO_CARD_H * 0.5f;
+  ui::fillRoundRectAA(s, cx, cy, hw, hh, INFO_CARD_R, COL_CARD);
+  ui::strokeRoundRectAA(s, cx, cy, hw, hh, INFO_CARD_R, 1.0f, COL_CARD_EDGE);
 }
 
 void HomeFace::renderTileSprite(int16_t appIndex)
@@ -272,7 +314,10 @@ void HomeFace::flush()
   // 边界时屏幕上半旧帧、下半新帧，滑动时就是一条肉眼可见的撕裂线。
   // TE 没接好会自动禁用（见 te_sync.cpp），这里不用关心。
   // 只在主页等 TE：媒体页推的是小条带，等了反而拖慢滚动。
-  teSyncWait();
+  // 拖动帧不等 TE：省掉平均 8ms（最多 16.7ms）的等待，降低跟手延迟；
+  // 内容在动时偶发撕裂也不明显，松手吸附和静止帧仍然同步。
+  if (!_dragging)
+    teSyncWait();
   screen::pushAll();
 }
 
@@ -365,14 +410,29 @@ static uint16_t sweepColor(uint16_t base, float sweepDeg)
   return (t >= 16) ? base : ui::dim565(base, t);
 }
 
-// 一格读数：标签（22px 灰）在上、数值（30px）在下，各自按墨迹中心对齐到锚点 + dy
+// 一格读数：先铺一张圆角卡，再在卡内排标签（22px 灰）在上、数值（30px）在下，
+// 各自按墨迹中心对齐到卡片中心 + dy
 void HomeFace::drawInfoCell(int16_t col, int16_t row, const char *label, const char *value,
                             uint16_t valueColor, int16_t dy)
 {
   const int16_t cx = INFO_COL_X[col];
   const int16_t cy = (int16_t)(INFO_ROW_Y[row] + dy);
 
-  // 标签和数值各自按实际字宽在列心居中：数值位数会变（"42 C" 65px /
+  // 卡片底图：sprite 整块拷贝；分配失败时退回逐帧 AA 绘制（慢但不会错位）
+  if (_cardSprite)
+  {
+    blitSprite(_surf, _cardSprite, CARD_SPRITE_W, CARD_SPRITE_H,
+               (int16_t)(cx - CARD_SPRITE_W / 2), (int16_t)(cy - CARD_SPRITE_H / 2));
+  }
+  else
+  {
+    const float hw = (float)INFO_CARD_W * 0.5f;
+    const float hh = (float)INFO_CARD_H * 0.5f;
+    ui::fillRoundRectAA(_surf, (float)cx, (float)cy, hw, hh, INFO_CARD_R, COL_CARD);
+    ui::strokeRoundRectAA(_surf, (float)cx, (float)cy, hw, hh, INFO_CARD_R, 1.0f, COL_CARD_EDGE);
+  }
+
+  // 标签和数值各自按实际字宽在卡片中心居中：数值位数会变（"42 C" 65px /
   // "02:34:11" 122px），定死一个 x 的话换个数就歪了
   const int16_t labelTop = (int16_t)(cy + INFO_LABEL_DY - textInkMid(FONT_BODY, label));
   cjkDrawText(_surf, cx - cjkTextWidth(FONT_BODY, label) / 2, labelTop, FONT_BODY, COL_DIM,
@@ -610,18 +670,45 @@ void HomeFace::render()
   else
     _canvasGfx->fillScreen(COL_BG);
 
-  // 条件用 _animating 而不是 _off：swipe() 刚置好状态时 _off 还是 0，
+  // 拖动中优先走拖动分支：只有位移非 0 才画两页（死区/拖回原点按静止页画）
+  // 吸附/晃动翻页用 _animating 而不是 _off 判断：swipe() 刚置好状态时 _off 还是 0，
   // 只看 _off 会走单页分支，目标页就不画了，圆点却已经跳过去了
-  if (_animating || _off != 0)
+  if (_dragging)
+  {
+    if (_off == 0 || _dragDir == 0)
+    {
+      // 还在死区内（或拖回原点）：和静止页一样画，手指再动一下才隐藏弧形文字
+      drawPage(_page, 0, 0.0f, true);
+    }
+    else
+    {
+      // 拖动帧：两页都只画图标/文字，不画弧形页名（逐像素旋转采样太贵）
+      drawPage(_animFrom, _off, 0.0f, false);
+      drawPage(_animTo, (int16_t)(_off + _toDy0), 0.0f, false);
+    }
+  }
+  else if (_animating || _off != 0)
   {
     // 旧页整块往上/往下滑走，新页从另一侧滑进来（两者正好相距一屏）。
-    // 文字只在新页上出现，并且带 sweep —— 它沿圆边从「新页进来那一侧」转进最终位置：
-    // 往上翻时新页从下面来，文字也从下往上转；往下翻时反过来
-    const int16_t ady = (int16_t)(_off < 0 ? -_off : _off);
-    const float sign = (_toDy0 > 0) ? -1.0f : 1.0f;
-    const float sweep = sign * (float)ARC_SWEEP_DEG * (1.0f - (float)ady / (float)SCREEN_H);
-    drawPage(_animFrom, _off, 0.0f, false);
-    drawPage(_animTo, (int16_t)(_off + _toDy0), sweep, true);
+    // 弧形文字只画在「最终停在中间的那一页」上，并且带 sweep —— 它沿圆边从
+    // 「该页进来那一侧」转进最终位置：往上翻时新页从下面来，文字也从下往上转；
+    // 回弹时起点页从上面回来，文字从上往下转回原位。
+    const float signTo = (_toDy0 > 0) ? -1.0f : 1.0f;
+    if (_labelOnTo)
+    {
+      const int16_t dyTo = (int16_t)(_off + _toDy0);
+      const int16_t ady = (int16_t)(dyTo < 0 ? -dyTo : dyTo);
+      const float sweep = signTo * (float)ARC_SWEEP_DEG * ((float)ady / (float)SCREEN_H);
+      drawPage(_animFrom, _off, 0.0f, false);
+      drawPage(_animTo, dyTo, sweep, true);
+    }
+    else
+    {
+      const int16_t ady = (int16_t)(_off < 0 ? -_off : _off);
+      const float sweep = -signTo * (float)ARC_SWEEP_DEG * ((float)ady / (float)SCREEN_H);
+      drawPage(_animFrom, _off, sweep, true);
+      drawPage(_animTo, (int16_t)(_off + _toDy0), 0.0f, false);
+    }
   }
   else
   {
@@ -634,7 +721,7 @@ void HomeFace::render()
   // 圆点固定不动：它属于整个分页容器，不属于某一页。
   // 过半才翻点，和页面一起到位；一开始就翻会显得「点跑在页面前面」
   int16_t dotActive = _page;
-  if (_animating)
+  if (_animating || (_dragging && _off != 0 && _dragDir != 0))
   {
     const int16_t half = (int16_t)(SCREEN_H / 2);
     const bool passed = (_toDy0 > 0) ? (_off < -half) : (_off > half);
@@ -655,9 +742,132 @@ void HomeFace::render()
   _lastSec = millis() / 1000;
 }
 
+void HomeFace::dragTo(int16_t dy)
+{
+  // 吸附动画还没结束时不接管：一次触摸也就一百多毫秒，等它落定即可
+  if (!_canvasGfx || _pageCount <= 1 || _animating)
+    return;
+
+  if (dy > SCREEN_H)
+    dy = SCREEN_H;
+  if (dy < -SCREEN_H)
+    dy = (int16_t)(-SCREEN_H);
+
+  if (!_dragging)
+  {
+    _dragging = true;
+    _dragDirty = false;
+    _dragDir = 0;
+    _animFrom = _page;
+    _animTo = _page;
+    _toDy0 = 0;
+    _off = 0;
+    _labelOnTo = true;
+    _animT0 = millis();
+    _profDrawUs = 0;
+    _profFlushUs = 0;
+    _profFrames = 0;
+  }
+
+  if (dy == 0)
+  {
+    // 拖回原点：恢复成静止页（弧形文字也跟着回来）
+    if (_off != 0 || _dragDir != 0)
+    {
+      _dragDir = 0;
+      _off = 0;
+      _animFrom = _page;
+      _animTo = _page;
+      _toDy0 = 0;
+      _dragDirty = true;
+    }
+    return;
+  }
+
+  const int8_t dir = (dy < 0) ? 1 : -1;
+  if (dir != _dragDir)
+  {
+    // 中途反向：相邻页换到另一侧，首尾循环照旧
+    _dragDir = dir;
+    _animDir = dir;
+    _animFrom = _page;
+    _animTo = (int16_t)((_page + dir + _pageCount) % _pageCount);
+    _toDy0 = (dir > 0) ? SCREEN_H : (int16_t)(-SCREEN_H);
+  }
+  if (dy != _off)
+  {
+    _off = dy;
+    _dragDirty = true;
+  }
+}
+
+void HomeFace::dragEnd(float velocityPxMs)
+{
+  if (!_dragging)
+    return;
+  _dragging = false;
+  _dragDirty = false;
+
+#if HOME_PROFILE
+  if (_profFrames)
+    Serial.printf("[UI] home 拖动 %u 帧 / %lums，绘制均值 %.1fms，推屏均值 %.1fms\n",
+                  _profFrames, (unsigned long)(millis() - _animT0),
+                  _profDrawUs / 1000.0f / _profFrames,
+                  _profFlushUs / 1000.0f / _profFrames);
+#endif
+  _profDrawUs = 0;
+  _profFlushUs = 0;
+  _profFrames = 0;
+
+  if (_off == 0 || _dragDir == 0)
+  {
+    _off = 0;
+    _animFrom = _page;
+    _animTo = _page;
+    _toDy0 = 0;
+    _dragDir = 0;
+    return;
+  }
+
+  // 位移够远，或者朝着拖动方向快速轻甩，就提交翻页；否则回弹回当前页
+  const int16_t absOff = (int16_t)(_off < 0 ? -_off : _off);
+  bool commit = absOff >= HOME_DRAG_COMMIT_PX;
+  if (!commit)
+  {
+    if (_dragDir > 0 && velocityPxMs <= -HOME_DRAG_FLICK_PX_MS)
+      commit = true;
+    else if (_dragDir < 0 && velocityPxMs >= HOME_DRAG_FLICK_PX_MS)
+      commit = true;
+  }
+
+  _settleFromOff = _off;
+  if (commit)
+  {
+    _settleCommit = true;
+    _labelOnTo = true;
+    // 往上翻时目标页最终要走到 -SCREEN_H（旧页往上走），往下翻反过来
+    _settleToOff = (_toDy0 > 0) ? (int16_t)(-SCREEN_H) : SCREEN_H;
+  }
+  else
+  {
+    _settleCommit = false;
+    _labelOnTo = false;
+    _settleToOff = 0;
+  }
+
+  const int16_t remain = (int16_t)((_settleToOff - _off < 0) ? -(_settleToOff - _off)
+                                                            : (_settleToOff - _off));
+  _settleSteps = (remain <= 0) ? 1 : (remain <= 60 ? 2 : 3);
+  _animStep = 0;
+  _animT0 = millis();
+  _animating = true;
+  Serial.printf("[UI] home drag %s %d -> %d\n", commit ? "commit" : "cancel", (int)_off,
+                (int)_settleToOff);
+}
+
 void HomeFace::swipe(int8_t dir)
 {
-  if (!_canvasGfx || _animating || _pageCount <= 1)
+  if (!_canvasGfx || _animating || _dragging || _pageCount <= 1)
     return; // 只有一页时翻页没有意义（理论上不会发生：主页 + 至少一个功能）
 
   // 循环翻页：最后一页再往上推绕回第一页，第一页往下拉退到最后一页。
@@ -672,6 +882,12 @@ void HomeFace::swipe(int8_t dir)
   // dir=+1（下一功能）：旧页往上走、新页从下面进来；反过来从上面进来
   _toDy0 = (dir > 0) ? SCREEN_H : (int16_t)(-SCREEN_H);
   _off = 0;
+  // 晃动翻页保持原来的 5 帧固定动画（easeOutQuad 的 5 等分采样）
+  _settleFromOff = 0;
+  _settleToOff = (dir > 0) ? (int16_t)(-SCREEN_H) : SCREEN_H;
+  _settleSteps = 5;
+  _settleCommit = true;
+  _labelOnTo = true;
   _animStep = 0;
   _animT0 = millis(); // 只用于统计总时长，不参与动画推进
   _animating = true;
@@ -689,16 +905,28 @@ void HomeFace::tick()
   if (!_canvasGfx)
     return;
 
+  // 拖动中：只有手指位置变了才重绘一帧，停住就不推屏
+  if (_dragging)
+  {
+    if (_dragDirty)
+    {
+      _dragDirty = false;
+      render();
+    }
+    return;
+  }
+
   if (_animating)
   {
     // 收尾：最后一步已经把目标页画成「位移 0」，这里不再整屏重绘一次。
     // 以前结束分支无条件 render()，那一帧和上一帧视觉上一模一样，白推 40ms
-    if (_animStep >= ANIM_STEPS)
+    if (_animStep >= _settleSteps)
     {
 #if HOME_PROFILE
       if (_profFrames)
-        Serial.printf("[UI] home 翻页 %u 帧 / %lums，绘制均值 %.1fms，推屏均值 %.1fms\n",
-                      _profFrames, (unsigned long)(millis() - _animT0),
+        Serial.printf("[UI] home %s %u 帧 / %lums，绘制均值 %.1fms，推屏均值 %.1fms\n",
+                      _settleCommit ? "翻页" : "回弹", _profFrames,
+                      (unsigned long)(millis() - _animT0),
                       _profDrawUs / 1000.0f / _profFrames,
                       _profFlushUs / 1000.0f / _profFrames);
 #endif
@@ -706,19 +934,34 @@ void HomeFace::tick()
       _profFlushUs = 0;
       _profFrames = 0;
       _animating = false;
-      _page = _animTo;
+      _page = _settleCommit ? _animTo : _animFrom;
       _off = 0;
+      _animFrom = _page;
+      _animTo = _page;
+      _toDy0 = 0;
+      _dragDir = 0;
+      _labelOnTo = true;
       return;
     }
 
-    // 每帧推进一步：位移只由帧号决定，不受这一帧画了多久影响。
-    // 关键帧表本身就是 easeOutQuad 的 5 等分采样，第一帧 36%、最后一帧 100%，
-    // 每帧都有可见位移，尾段不会空转
-    // 位移方向只认手势（_animDir）：循环翻页时 _animTo 可能比 _animFrom 小，
-    // 用它俩的大小关系判方向会在「最后一页 → 第一页」这一步把动画倒着放
-    const int16_t total = (int16_t)((_animDir > 0) ? -SCREEN_H : SCREEN_H);
-    _off = (int16_t)((float)total * ANIM_POS[_animStep]);
+    // 每帧推进一步：位移只由步数决定，不受这一帧画了多久影响。
+    // easeOutQuad(k) = 1 - (1-k)^2：5 步时正好是 0.36/0.64/0.84/0.96/1.0，
+    // 拖动松手则从当前 _off 补完剩余距离到 0 或 ±一屏
     _animStep++;
+    int16_t nextOff;
+    if (_animStep >= _settleSteps)
+    {
+      nextOff = _settleToOff;
+    }
+    else
+    {
+      const float k = (float)_animStep / (float)_settleSteps;
+      const float p = 1.0f - (1.0f - k) * (1.0f - k);
+      const float v = (float)_settleFromOff +
+                      ((float)_settleToOff - (float)_settleFromOff) * p;
+      nextOff = (int16_t)(v + (v >= 0.0f ? 0.5f : -0.5f));
+    }
+    _off = nextOff;
     render();
     return;
   }

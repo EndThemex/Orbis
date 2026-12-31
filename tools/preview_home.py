@@ -29,12 +29,15 @@ SCREEN_R = 233
 BRAND_Y = 100
 HINT_Y = 396
 
-# 主页（第 0 页）的 4 个读数排成 2×2 网格：标签在上、数值在下
-# （home_face.cpp 的 INFO_COL_X / INFO_ROW_Y / INFO_LABEL_DY / INFO_VALUE_DY）
-INFO_COL_X = (157, 309)
-INFO_ROW_Y = (208, 320)
-INFO_LABEL_DY = -26
-INFO_VALUE_DY = 20
+# 主页（第 0 页）的 4 个读数排成 2×2 圆角卡片网格：标签在上、数值在下
+# （home_face.cpp 的 INFO_COL_X / INFO_ROW_Y / INFO_LABEL_DY / INFO_VALUE_DY / INFO_CARD_*）
+INFO_COL_X = (153, 313)
+INFO_ROW_Y = (206, 318)
+INFO_LABEL_DY = -24
+INFO_VALUE_DY = 18
+INFO_CARD_W = 150
+INFO_CARD_H = 100
+INFO_CARD_R = 20.0
 
 # 演示读数：固件里是 AXP2101 电压 / millis() / temperatureRead() / getFreeHeap()
 INFO_DEMO = [
@@ -46,7 +49,7 @@ INFO_DEMO = [
 
 # 功能页：图标居中，标题/说明沿圆边排、每个字按切线旋转（home_face.cpp 的同名常量）
 BIG_TILE_Y = 233
-BIG_TILE_R = 80
+TILE_SPRITE_W = 120
 APP_HINT_Y = 356
 ARC_EDGE_R = 214.0     # 字底所在的圆（屏半径 233，留 19px）
 TITLE_SCALE = 1.35     # 30px 字形 → 约 40px
@@ -66,11 +69,13 @@ BATT_TEXT_GAP = 8
 LOW_BATT_PCT = 15
 
 # home_face.cpp 的 APPS[]：图标类型、名字、说明、图标 scale
-# scale 按「墨迹高度 88 左右」配：音符 22 → 66×88，Bloub 40 → 白团 80，齿轮 44 → 外径 88
+# scale 按「墨迹高度 110 左右」配：时钟 50、音符 28 → 84×112，Bloub 52 → 白团 104，
+# 齿轮 55 → 外径 110
 APPS = [
-    ("note", "媒体", "播放控制", 22),
-    ("blob", "Bloub", "眨眼小墨点", 40),
-    ("gear", "设置", "屏幕亮度", 42),
+    ("clock", "时钟", "数字表盘", 50),
+    ("note", "媒体", "播放控制", 28),
+    ("blob", "Bloub", "眨眼小墨点", 52),
+    ("gear", "设置", "屏幕亮度", 55),
 ]
 
 # 分页总数 = 信息页 1 页 + 每个功能 1 页
@@ -84,6 +89,8 @@ def rgb565(r, g, b):
 
 
 COL_BG = rgb565(0, 0, 0)
+COL_CARD = rgb565(12, 17, 25)
+COL_CARD_EDGE = rgb565(36, 46, 62)
 COL_RING = rgb565(38, 46, 60)
 COL_TILE = rgb565(16, 22, 32)
 COL_ACCENT = rgb565(0, 214, 255)
@@ -401,6 +408,15 @@ def draw_battery(s, body, pct=None, charging=False, present=True, plugged=None):
         body.draw(s, left, BATT_CY - body.ink_mid(text), text_col, text)
 
 
+def draw_clock_icon(s, cx, cy, r, color):
+    """数字表盘图标：圆角方框 + 中间两个冒号点，和 ui_draw.h 的 drawDigitalClockIcon 一致。"""
+    stroke_round_rect(s, cx, cy, r, r * 0.70, r * 0.32, 7.0, color)
+    dot_r = int(r * 0.115 + 0.5)
+    dot_dy = int(r * 0.27)
+    fill_circle(s, cx, cy - dot_dy, dot_r, color)
+    fill_circle(s, cx, cy + dot_dy, dot_r, color)
+
+
 def draw_blob_icon(s, cx, cy, r, color):
     """小墨点：浅色团块 + 两只竖瞳（用底色挖出来）。眼睛比例照 Bloub 页面的实测值缩放。"""
     fill_circle(s, cx, cy, r, color)
@@ -434,13 +450,17 @@ def draw_gear(s, cx, cy, r, color):
 
 
 def draw_info_cell(s, col, row, label, value, value_col, body, title, dy=0):
-    """一格读数：标签（22px 灰）在上、数值（30px）在下，各自按字宽在列心居中。
+    """一格读数：先铺圆角卡（深色卡底 + 1px 描边），再排标签（22px 灰）在上、
+    数值（30px）在下，各自按字宽在卡片中心居中。
 
     和 home_face.cpp 的 drawInfoCell 同一口径 —— 用 ascent/2 对齐的话
     22px 和 30px 的字基线不一致，看着会一高一低。
     """
     cx = INFO_COL_X[col]
     cy = INFO_ROW_Y[row] + dy
+    fill_round_rect(s, cx, cy, INFO_CARD_W * 0.5, INFO_CARD_H * 0.5, INFO_CARD_R, COL_CARD)
+    stroke_round_rect(s, cx, cy, INFO_CARD_W * 0.5, INFO_CARD_H * 0.5, INFO_CARD_R, 1.0,
+                      COL_CARD_EDGE)
     body.draw(s, cx - body.width(label) // 2, cy + INFO_LABEL_DY - body.ink_mid(label),
               COL_DIM, label)
     title.draw(s, cx - title.width(value) // 2, cy + INFO_VALUE_DY - title.ink_mid(value),
@@ -506,10 +526,11 @@ def draw_app_page(s, body, title, idx, dy=0, sweep=0.0, labels=True):
     icon, label, desc, scale = APPS[idx]
     cy = BIG_TILE_Y + dy
 
-    if cy + BIG_TILE_R > 0 and cy - BIG_TILE_R < SCREEN_H:
-        fill_circle(s, CX, cy, BIG_TILE_R, COL_TILE)
-        stroke_circle(s, CX, cy, BIG_TILE_R, 1.0, COL_RING)
-        if icon == "blob":
+    # 图标直接以墨迹落在纯黑页面上，不再带圆底/描边（对应 home_face.cpp 的 drawAppPage）
+    if cy + TILE_SPRITE_W // 2 > 0 and cy - TILE_SPRITE_W // 2 < SCREEN_H:
+        if icon == "clock":
+            draw_clock_icon(s, CX, cy, scale, COL_ACCENT)
+        elif icon == "blob":
             draw_blob_icon(s, CX, cy, scale, COL_TEXT)
         elif icon == "gear":
             draw_gear(s, CX, cy, scale, COL_ACCENT)

@@ -46,16 +46,26 @@ static bool touchDown = false;
 static uint32_t lastTouchPollMs = 0;
 static int16_t lastTouchX = 0, lastTouchY = 0;
 
-// 主页手势：按下不再直接进页面，改成「按下记起点 → 移动够远判滑动 → 松手判点击」。
-// 两个阈值之间留一段死区（12~30px）：滑了一半又停下的人，既不该翻页也不该误进功能。
-// 阈值 30px 是屏宽的 6%，比这个更小的位移多半是想点图标时手抖。
+// 主页手势：按下记起点 → 移动超过死区锁定方向 → 竖向拖动跟手、松手吸附。
+// 死区 10px 内既不算拖动也不算点击失败；松手时几乎没动（<12px）才算点击。
 // 点击不设时间上限：按住犹豫两秒再松手也应该算点击（长按是以后的事）。
-#define HOME_SWIPE_PX 30
 #define HOME_TAP_PX 12
+#define HOME_DRAG_DEADZONE 10
+// 表盘横向滑动仍用原来的固定阈值
+#define HOME_SWIPE_PX 30
+enum HomeGesture : uint8_t
+{
+  HOME_GESTURE_NONE,   // 还在死区内，等方向锁定
+  HOME_GESTURE_DRAG,   // 竖向拖动中
+  HOME_GESTURE_IGNORE, // 横向占优，本次手势不再翻页
+};
 static bool homeDown = false;
 static int16_t homeX0 = 0, homeY0 = 0;
 static int16_t homeMaxMove = 0;  // 这次按下过程中最大的单轴位移，用来判「几乎没动」
-static bool homeDragged = false; // 已经判成滑动，松手时就不能再当点击
+static HomeGesture homeGesture = HOME_GESTURE_NONE;
+static int16_t homeLastY = 0;        // 上一次拖动采样位置，用来估算松手速度
+static uint32_t homeLastMoveMs = 0;
+static float homeVelPxMs = 0.0f;     // 手指纵向速度（px/ms，向下为正）
 
 // 表盘手势：左右滑动切换时钟风格。阈值与主页共用同一套死区（12~30px）：
 // 横向位移够大且横向占优才算切换，斜着划 / 上下摸都不响应。
@@ -362,16 +372,24 @@ static void pollTouch()
       return;
 
     touchDown = false;
-    // 主页：松手才结算 —— 全程几乎没动才算点了一次（滑到一半松手落在死区里，什么都不做）
+    // 主页：松手结算 —— 拖动中松手交给吸附；全程几乎没动才算点击
     if (currentApp == APP_HOME && homeDown)
     {
       homeDown = false;
-      if (!homeDragged && homeMaxMove < HOME_TAP_PX)
+      if (homeGesture == HOME_GESTURE_DRAG)
+      {
+        // 手指停住超过 100ms 再抬起就不算甩动，避免用过期速度误翻页
+        const float vel = (millis() - homeLastMoveMs <= 100) ? homeVelPxMs : 0.0f;
+        home.dragEnd(vel);
+        Serial.printf("[TOUCH] home drag end vel=%.2f\n", vel);
+      }
+      else if (homeGesture == HOME_GESTURE_NONE && homeMaxMove < HOME_TAP_PX)
       {
         const AppId hit = home.onTouch(lastTouchX, lastTouchY);
         Serial.printf("[TOUCH] home tap (%d,%d) -> app %d\n", lastTouchX, lastTouchY, (int)hit);
         enterApp(hit);
       }
+      homeGesture = HOME_GESTURE_NONE;
     }
     // 设置页的滑块就是靠这一下把亮度写进 NVS
     if (currentApp == APP_SETTINGS)
@@ -389,7 +407,7 @@ static void pollTouch()
   {
     // 按住不放：主页看竖直位移要不要切页，设置页看滑块拖到哪儿了，
     // 其他页面只在按下那一帧响应
-    if (currentApp == APP_HOME && homeDown && !homeDragged)
+    if (currentApp == APP_HOME && homeDown)
     {
       const int16_t dx = (int16_t)(x[0] - homeX0);
       const int16_t dy = (int16_t)(y[0] - homeY0);
@@ -398,13 +416,53 @@ static void pollTouch()
       const int16_t moved = adx > ady ? adx : ady;
       if (moved > homeMaxMove)
         homeMaxMove = moved;
-      // 竖向占优才算切页：斜着划一下、或者想左右摸一下，都不该翻页
-      if (ady >= HOME_SWIPE_PX && ady > adx)
+
+      if (homeGesture == HOME_GESTURE_NONE)
       {
-        homeDragged = true;
-        // 手指往上推 = 下一页（内容和列表一样往上走）；往下拉 = 上一页。
-        // 首尾是接起来的，最后一页再往上推会绕回主页
-        home.swipe(dy < 0 ? +1 : -1);
+        // 超过死区才锁方向：竖向占优进入拖动，横向占优本次手势直接作废
+        if (moved >= HOME_DRAG_DEADZONE)
+        {
+          if (ady > adx)
+          {
+            homeGesture = HOME_GESTURE_DRAG;
+            homeLastY = y[0];
+            homeLastMoveMs = millis();
+            homeVelPxMs = 0.0f;
+            // 扣除死区，避免一进入拖动就跳 10px
+            int16_t off = dy;
+            if (off < -HOME_DRAG_DEADZONE)
+              off = (int16_t)(off + HOME_DRAG_DEADZONE);
+            else if (off > HOME_DRAG_DEADZONE)
+              off = (int16_t)(off - HOME_DRAG_DEADZONE);
+            else
+              off = 0;
+            home.dragTo(off);
+          }
+          else
+          {
+            homeGesture = HOME_GESTURE_IGNORE;
+          }
+        }
+      }
+      else if (homeGesture == HOME_GESTURE_DRAG)
+      {
+        // 手指往上推 = 下一页（内容跟着往上走）；往下拉 = 上一页，首尾循环
+        const uint32_t now = millis();
+        const uint32_t dt = now - homeLastMoveMs;
+        if (dt > 0)
+        {
+          homeVelPxMs = (float)(y[0] - homeLastY) / (float)dt;
+          homeLastY = y[0];
+          homeLastMoveMs = now;
+        }
+        int16_t off = dy;
+        if (off < -HOME_DRAG_DEADZONE)
+          off = (int16_t)(off + HOME_DRAG_DEADZONE);
+        else if (off > HOME_DRAG_DEADZONE)
+          off = (int16_t)(off - HOME_DRAG_DEADZONE);
+        else
+          off = 0;
+        home.dragTo(off);
       }
     }
     if (currentApp == APP_CLOCK && clockDown && !clockDragged)
@@ -445,7 +503,10 @@ static void pollTouch()
     homeX0 = x[0];
     homeY0 = y[0];
     homeMaxMove = 0;
-    homeDragged = false;
+    homeGesture = HOME_GESTURE_NONE;
+    homeLastY = y[0];
+    homeLastMoveMs = millis();
+    homeVelPxMs = 0.0f;
     Serial.printf("[TOUCH] home down (%d,%d) pts=%u\n", x[0], y[0], points);
     break;
   case APP_BLOUB:
